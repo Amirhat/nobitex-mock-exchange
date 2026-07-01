@@ -1,0 +1,69 @@
+# nobitex-exchange configuration.
+#
+# Every value can be overridden with an env var using the NOBITEX_ prefix and
+# "_" as the nesting separator, e.g. NOBITEX_SERVER_PORT=9110,
+# NOBITEX_DATABASE_HOST=tidb, NOBITEX_FEES_TAKER=0.001.
+#
+# Infra sections have an `enabled` flag. When a section is enabled but the
+# backend is unreachable at startup, the service logs a warning and falls back
+# to an in-memory implementation, so it always boots (see README "Infra posture").
+
+server:
+  host: "0.0.0.0"
+  port: 9110
+  read_timeout: 15s
+  write_timeout: 15s
+  # log_bodies mirrors the old stub's verbose request/response logging.
+  log_bodies: true
+
+log:
+  level: "info"      # debug | info | warn | error
+  format: "console"  # console | json
+
+database:            # TiDB (MySQL wire protocol)
+  enabled: true
+  host: "127.0.0.1"
+  port: 4000
+  user: "root"
+  password: ""
+  name: "nobitex_exchange"
+  tls: false
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime: 5m
+
+cache:               # DragonflyDB (Redis compatible)
+  enabled: true
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+
+nats:
+  enabled: true
+  url: "nats://127.0.0.1:4222"
+  orderbook_subject: "market.orderbook.nobitex_spot"
+  trade_subject: "market.trade.nobitex_spot"
+
+fees:
+  # Fraction, not percent. 0.0025 == 0.25%.
+  maker: "0.0025"
+  taker: "0.0025"
+
+market:
+  # When there is no live orderbook (NATS down / no snapshot yet), market and
+  # crossable-limit orders self-fill after this delay at the request/last price,
+  # preserving the laptop-friendly behaviour of the original stub.
+  fallback_fill_delay: 200ms
+  # How often resting orders are re-evaluated against the live book.
+  match_interval: 250ms
+
+auth:
+  # Max allowed clock skew (seconds) for the Ed25519 Nobitex-Timestamp header.
+  # 0 disables the freshness check (lenient — recommended for dev/e2e).
+  timestamp_tolerance_seconds: 0
+
+ws:
+  # Centrifugo-style WebSocket server (best-effort). Runs on its own port
+  # because Fiber's fasthttp core can't hijack for gorilla/websocket.
+  enabled: true
+  port: 9111

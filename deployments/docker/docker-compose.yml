@@ -1,0 +1,35 @@
+# Standalone compose for nobitex-exchange: NATS + Dragonfly + the mock.
+#
+# TiDB is intentionally omitted (a full PD+TiKV+TiDB cluster is heavy); the mock
+# runs against its in-memory store here (NOBITEX_DATABASE_ENABLED=false). To use
+# real TiDB, run the cluster from ../../../local-dev and point
+# NOBITEX_DATABASE_* at it (see README "Running with TiDB").
+
+services:
+  nats:
+    image: nats:2.12-alpine
+    command: ["-js", "-a", "0.0.0.0"]
+    ports:
+      - "4222:4222"
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v1.38.1
+    ulimits:
+      memlock: -1
+    ports:
+      - "6379:6379"
+
+  nobitex-exchange:
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile
+    ports:
+      - "9110:9110" # REST
+      - "9111:9111" # WebSocket
+    environment:
+      NOBITEX_DATABASE_ENABLED: "false"
+      NOBITEX_CACHE_ADDR: "dragonfly:6379"
+      NOBITEX_NATS_URL: "nats://nats:4222"
+    depends_on:
+      - nats
+      - dragonfly
