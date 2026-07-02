@@ -236,11 +236,11 @@ func (st *symbolState) stats() Stats {
 	if len(st.book.Bids) > 0 {
 		bestBuy = st.book.Bids[0][0]
 	}
+	// LastTradePrice is only ever set alongside a trade (hasTrade), so a single
+	// check suffices.
 	latest := "0"
 	if st.hasTrade {
 		latest = money.String(st.latest)
-	} else if st.book.LastTradePrice != "" {
-		latest = st.book.LastTradePrice
 	}
 	mark := latest
 	dayChange := "0"

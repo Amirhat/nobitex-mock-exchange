@@ -20,14 +20,15 @@ var Zero = decimal.Zero
 
 // String renders a decimal the way Nobitex does: a plain decimal with trailing
 // zeros trimmed (e.g. "0.001457", "103034142910", "0").
+//
+// shopspring's String never emits scientific notation and never returns an
+// empty or bare-sign string (negative zero normalises to "0"), so only the
+// fractional-trim path needs handling.
 func String(d decimal.Decimal) string {
 	s := d.String()
 	if strings.ContainsRune(s, '.') {
 		s = strings.TrimRight(s, "0")
 		s = strings.TrimRight(s, ".")
-	}
-	if s == "" || s == "-" {
-		return "0"
 	}
 	return s
 }

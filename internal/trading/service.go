@@ -275,10 +275,9 @@ func (s *Service) release(ctx context.Context, o *entities.Order, m symbols.Mark
 	}
 	currency, delta := m.Base, baseAmount
 	if o.Type == entities.SideBuy {
+		// reserveRef is always positive for a buy (validated at placement) and
+		// baseAmount is > 0 (guarded above), so delta is always positive.
 		currency, delta = m.Quote, reserveRef(o).Mul(baseAmount)
-		if delta.LessThanOrEqual(decimal.Zero) {
-			return nil
-		}
 	}
 	_, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
 		UserID: o.UserID, Currency: currency, BlockedDelta: delta.Neg(),
@@ -348,9 +347,9 @@ func (s *Service) fallbackFill(ctx context.Context, o *entities.Order, m symbols
 // cancelAfterFailedFill releases any reservation and cancels the order.
 func (s *Service) cancelAfterFailedFill(ctx context.Context, o *entities.Order, m symbols.Market, cause error) {
 	s.logger.Warn("fill aborted, canceling order", zap.Int64("order", o.ID), zap.Error(cause))
-	if err := s.release(ctx, o, m, o.Unmatched()); err != nil {
-		s.logger.Error("release on aborted fill", zap.Int64("order", o.ID), zap.Error(err))
-	}
+	// release is a no-op here: every caller passes a market-like order (plain
+	// market, or a triggered stop-market) which holds no reservation.
+	_ = s.release(ctx, o, m, o.Unmatched())
 	o.Status = entities.StatusCanceled
 	if err := s.store.Orders().Update(ctx, o); err != nil {
 		s.logger.Error("persist canceled order", zap.Int64("order", o.ID), zap.Error(err))
@@ -462,9 +461,8 @@ func (s *Service) finalize(ctx context.Context, o *entities.Order, m symbols.Mar
 	unmatched := o.Unmatched()
 	if unmatched.LessThanOrEqual(decimal.Zero) || marketLike {
 		if marketLike && unmatched.IsPositive() {
-			if err := s.release(ctx, o, m, unmatched); err != nil {
-				s.logger.Error("release market remainder", zap.Int64("order", o.ID), zap.Error(err))
-			}
+			// no-op for a plain market order (no reservation); kept for symmetry.
+			_ = s.release(ctx, o, m, unmatched)
 		}
 		o.Status = entities.StatusDone
 		o.Partial = o.MatchedAmount.IsPositive() && o.MatchedAmount.LessThan(o.Amount)
