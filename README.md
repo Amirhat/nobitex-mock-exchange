@@ -13,6 +13,14 @@ a real matching engine, both Nobitex auth schemes, and the full public + private
 trading surface — while keeping the stub's laptop-friendliness via graceful
 in-memory fallbacks.
 
+**Documentation:**
+- [docs/agent-guide.md](docs/agent-guide.md) — exact wire contract for AI agents
+  / automated integrators (JSON shapes, signature recipe, WS frames, behaviors).
+- [docs/developer-guide.md](docs/developer-guide.md) — setup, run modes, config,
+  testing, troubleshooting for humans.
+- [docs/implementation-status.md](docs/implementation-status.md) — what's
+  implemented/partial/missing + recommended future work.
+
 ---
 
 ## The precision rule (read this first)
