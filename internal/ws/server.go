@@ -7,14 +7,21 @@
 // currently disabled, so this exists for manual/dashboard use and future work.
 // It runs on its own port (default 9111) because Fiber's fasthttp core does not
 // support the hijacking gorilla/websocket needs.
+//
+// Connection hygiene: every connection has a read deadline refreshed by pongs
+// (server pings every pingInterval); any write error closes the connection,
+// which unblocks the reader and tears the session down. Live connections are
+// tracked and force-closed on shutdown.
 package ws
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nobitex-exchange/internal/domain/symbols"
@@ -22,6 +29,13 @@ import (
 
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+)
+
+const (
+	pingInterval = 25 * time.Second
+	readTimeout  = 75 * time.Second // > 2 missed pings
+	writeTimeout = 5 * time.Second
+	pushInterval = 500 * time.Millisecond
 )
 
 var upgrader = websocket.Upgrader{
@@ -34,14 +48,25 @@ type Server struct {
 	addr   string
 	logger *zap.Logger
 	http   *http.Server
+
+	connMu sync.Mutex
+	conns  map[*conn]struct{}
+
+	clientSeq atomic.Int64
 }
 
 // New builds a WS server.
 func New(store *marketdata.Store, addr string, logger *zap.Logger) *Server {
-	return &Server{store: store, addr: addr, logger: logger.With(zap.String("component", "ws"))}
+	return &Server{
+		store:  store,
+		addr:   addr,
+		logger: logger.With(zap.String("component", "ws")),
+		conns:  map[*conn]struct{}{},
+	}
 }
 
-// Start runs the WS HTTP server until ctx is done.
+// Start runs the WS HTTP server until ctx is done, then force-closes any live
+// connections (http.Server.Shutdown does not touch hijacked conns).
 func (s *Server) Start(ctx context.Context) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/connection/websocket", s.handle)
@@ -51,6 +76,11 @@ func (s *Server) Start(ctx context.Context) {
 		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = s.http.Shutdown(shCtx)
+		s.connMu.Lock()
+		for c := range s.conns {
+			_ = c.ws.Close()
+		}
+		s.connMu.Unlock()
 	}()
 	go func() {
 		s.logger.Info("websocket listening", zap.String("addr", s.addr))
@@ -58,6 +88,18 @@ func (s *Server) Start(ctx context.Context) {
 			s.logger.Error("websocket server error", zap.Error(err))
 		}
 	}()
+}
+
+func (s *Server) track(c *conn) {
+	s.connMu.Lock()
+	s.conns[c] = struct{}{}
+	s.connMu.Unlock()
+}
+
+func (s *Server) untrack(c *conn) {
+	s.connMu.Lock()
+	delete(s.conns, c)
+	s.connMu.Unlock()
 }
 
 // command is a minimal Centrifugo-style client command.
@@ -76,7 +118,7 @@ type conn struct {
 	mu     sync.Mutex // serialises writes
 	subs   map[string]struct{}
 	subsMu sync.Mutex
-	lastTS map[string]int64 // last pushed trade time per channel
+	lastTS map[string]int64 // last pushed trade time per channel (pushLoop-only)
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +127,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cn := &conn{ws: c, subs: map[string]struct{}{}, lastTS: map[string]int64{}}
-	defer c.Close()
+	s.track(cn)
+	defer func() {
+		s.untrack(cn)
+		_ = c.Close()
+	}()
+
+	// Keepalive: read deadline refreshed on any read and on pongs.
+	_ = c.SetReadDeadline(time.Now().Add(readTimeout))
+	c.SetPongHandler(func(string) error {
+		return c.SetReadDeadline(time.Now().Add(readTimeout))
+	})
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -96,9 +148,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		_ = c.SetReadDeadline(time.Now().Add(readTimeout))
 		// Centrifugo ping is an empty object; reply empty.
 		if len(strings.TrimSpace(string(data))) == 0 || string(data) == "{}" {
-			cn.write([]byte("{}"))
+			if cn.write([]byte("{}")) != nil {
+				return
+			}
 			continue
 		}
 		var cmd command
@@ -107,30 +162,45 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case cmd.Connect != nil:
-			cn.write(mustJSON(map[string]any{
+			err = cn.write(mustJSON(map[string]any{
 				"id":      cmd.ID,
-				"connect": map[string]any{"client": randomID(), "version": "nobitex-mock", "ping": 25},
+				"connect": map[string]any{"client": s.nextClientID(), "version": "nobitex-mock", "ping": 25},
 			}))
 		case cmd.Subscribe != nil:
 			cn.subsMu.Lock()
 			cn.subs[cmd.Subscribe.Channel] = struct{}{}
 			cn.subsMu.Unlock()
-			cn.write(mustJSON(map[string]any{
+			err = cn.write(mustJSON(map[string]any{
 				"id":        cmd.ID,
 				"subscribe": map[string]any{"recoverable": false, "positioned": false},
 			}))
 		}
+		if err != nil {
+			return
+		}
 	}
 }
 
+// pushLoop periodically pushes subscribed data and pings the peer. Any write
+// failure closes the connection, which unblocks the reader and ends the session.
 func (s *Server) pushLoop(ctx context.Context, cn *conn) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
+	push := time.NewTicker(pushInterval)
+	ping := time.NewTicker(pingInterval)
+	defer push.Stop()
+	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ping.C:
+			cn.mu.Lock()
+			err := cn.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout))
+			cn.mu.Unlock()
+			if err != nil {
+				_ = cn.ws.Close()
+				return
+			}
+		case <-push.C:
 			cn.subsMu.Lock()
 			channels := make([]string, 0, len(cn.subs))
 			for ch := range cn.subs {
@@ -138,25 +208,28 @@ func (s *Server) pushLoop(ctx context.Context, cn *conn) {
 			}
 			cn.subsMu.Unlock()
 			for _, ch := range channels {
-				s.pushChannel(cn, ch)
+				if err := s.pushChannel(cn, ch); err != nil {
+					_ = cn.ws.Close()
+					return
+				}
 			}
 		}
 	}
 }
 
-func (s *Server) pushChannel(cn *conn, channel string) {
+func (s *Server) pushChannel(cn *conn, channel string) error {
 	kind, ticker := parseChannel(channel)
 	if ticker == "" {
-		return
+		return nil
 	}
 	m, ok := symbols.FromTicker(ticker)
 	if !ok {
-		return
+		return nil
 	}
 	switch kind {
 	case "orderbook", "depth":
 		if b, ok := s.store.GetBook(m.Dash()); ok {
-			s.publish(cn, channel, map[string]any{
+			return s.publish(cn, channel, map[string]any{
 				"lastUpdate": b.LastUpdate, "lastTradePrice": b.LastTradePrice,
 				"bids": nonNil(b.Bids), "asks": nonNil(b.Asks),
 			})
@@ -174,27 +247,30 @@ func (s *Server) pushChannel(cn *conn, channel string) {
 			if t.Time > newest {
 				newest = t.Time
 			}
-			s.publish(cn, channel, map[string]any{
+			if err := s.publish(cn, channel, map[string]any{
 				"time": t.Time, "price": t.Price, "volume": t.Volume, "type": t.Type,
-			})
+			}); err != nil {
+				return err
+			}
 		}
 		if newest > 0 {
 			cn.lastTS[channel] = newest
 		}
 	}
+	return nil
 }
 
-func (s *Server) publish(cn *conn, channel string, data any) {
-	cn.write(mustJSON(map[string]any{
+func (s *Server) publish(cn *conn, channel string, data any) error {
+	return cn.write(mustJSON(map[string]any{
 		"push": map[string]any{"channel": channel, "pub": map[string]any{"data": data}},
 	}))
 }
 
-func (c *conn) write(b []byte) {
+func (c *conn) write(b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_ = c.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_ = c.ws.WriteMessage(websocket.TextMessage, b)
+	_ = c.ws.SetWriteDeadline(time.Now().Add(writeTimeout))
+	return c.ws.WriteMessage(websocket.TextMessage, b)
 }
 
 // parseChannel extracts (kind, ticker) from e.g. "public:orderbook-BTCIRT".
@@ -219,6 +295,6 @@ func mustJSON(v any) []byte {
 	return b
 }
 
-func randomID() string {
-	return time.Now().UTC().Format("20060102150405.000000")
+func (s *Server) nextClientID() string {
+	return "mock-" + strconv.FormatInt(s.clientSeq.Add(1), 10)
 }

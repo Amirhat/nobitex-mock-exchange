@@ -139,8 +139,8 @@ func (h *Handler) adjust(c fiber.Ctx, sign int) error {
 	if !symbols.IsCurrency(currency) {
 		return response.BadRequest(c, "InvalidCurrency", "unknown currency "+req.Currency)
 	}
-	amount, err := money.FromString(req.Amount)
-	if err != nil || !amount.IsPositive() {
+	amount, err := money.ParsePositiveWire(req.Amount)
+	if err != nil {
 		return response.BadRequest(c, "InvalidAmount", "amount must be a positive decimal")
 	}
 	delta := amount

@@ -8,8 +8,8 @@ import (
 	"database/sql"
 
 	"nobitex-exchange/internal/cache"
-	cachemem "nobitex-exchange/internal/cache/memory"
 	"nobitex-exchange/internal/cache/dragonfly"
+	cachemem "nobitex-exchange/internal/cache/memory"
 	"nobitex-exchange/internal/config"
 	"nobitex-exchange/internal/repos"
 	"nobitex-exchange/internal/repos/memory"

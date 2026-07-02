@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"nobitex-exchange/internal/config"
 	"nobitex-exchange/internal/transport/http/middleware"
@@ -24,9 +25,12 @@ type Server struct {
 // Nobitex-shaped error handler. Routes are registered separately by callers.
 func New(cfg *config.Config, logger *zap.Logger) *Server {
 	app := fiber.New(fiber.Config{
-		AppName:               "nobitex-exchange",
+		AppName:      "nobitex-exchange",
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
+		// Without IdleTimeout, fasthttp keeps idle keepalive connections open
+		// and graceful shutdown always burns its full timeout.
+		IdleTimeout:  65 * time.Second,
 		ErrorHandler: errorHandler(logger),
 	})
 

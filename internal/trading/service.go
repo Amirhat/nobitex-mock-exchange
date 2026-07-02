@@ -1,22 +1,32 @@
 // Package trading orchestrates the spot order lifecycle: validation, balance
 // reservation/settlement (with fees), matching against the live book, persistence
-// of orders/trades, and a background sweeper that fills resting limit orders and
-// triggers stop orders as the market moves.
+// of orders/trades, and a background sweeper that fills resting limit orders,
+// triggers stop orders, and performs fallback fills for market orders when no
+// live liquidity exists.
 //
 // A single mutex serialises all order processing, which — together with the
 // atomic wallet mutations — keeps balances consistent without distributed
 // transactions.
 //
+// Settlement is strictly gated: the debit leg is applied first and any failure
+// aborts the fill (no credit, no trade records, no aggregate updates). Market
+// orders — which never reserve — are balance-prechecked against the book cost
+// before the order is accepted, so insufficient balance surfaces as the real
+// Nobitex `OverValueOrder` rejection.
+//
 // Fee model (real Nobitex): the fee is taken from the asset the trader RECEIVES
 // — buy fills pay fee in the base (src) asset, sell fills pay fee in the quote
-// (dst) asset. The rate is configurable (default 0.25%). See README for the note
-// on the spec's alternative phrasing.
+// (dst) asset. The rate is configurable (default 0.25%).
 //
 // Limit orders fill at their limit price; market orders fill at the book VWAP.
+// `Order.Execution` is immutable; a fired stop is tracked via the persisted
+// `Triggered` flag so the wire `execution` field keeps reporting what the
+// client placed.
 package trading
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -31,6 +41,10 @@ import (
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
+
+// storeOpTimeout bounds every store round trip made while holding the trading
+// mutex, so a stalled backend cannot wedge the whole trading API.
+const storeOpTimeout = 15 * time.Second
 
 // Service is the trading engine facade.
 type Service struct {
@@ -55,7 +69,7 @@ func New(store repos.Store, md *marketdata.Store, cfg *config.Config, logger *za
 		feeRate:       cfg.Fees.TakerRate(),
 		fallbackDelay: cfg.Market.FallbackFillDelay,
 		matchInterval: cfg.Market.MatchInterval,
-		fallbackPrice: decimal.Zero,
+		fallbackPrice: cfg.Market.FallbackPriceDecimal(),
 		logger:        logger.With(zap.String("component", "trading")),
 	}
 }
@@ -70,6 +84,10 @@ type Error struct {
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 func badRequest(code, msg string) *Error { return &Error{Code: code, Message: msg, HTTP: 400} }
+
+func internalError(msg string) *Error {
+	return &Error{Code: "InternalError", Message: msg, HTTP: 500}
+}
 
 // PlaceRequest is a validated-on-entry order placement request.
 type PlaceRequest struct {
@@ -89,6 +107,11 @@ var wireExecution = map[string]string{
 	"limit":       entities.ExecutionLimit,
 	"stop_market": entities.ExecutionStopMarket,
 	"stop_limit":  entities.ExecutionStopLimit,
+}
+
+// opCtx returns a bounded context for store operations.
+func opCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), storeOpTimeout)
 }
 
 // PlaceOrder validates, reserves, persists and (for market/limit) matches an order.
@@ -113,21 +136,21 @@ func (s *Service) PlaceOrder(ctx context.Context, req PlaceRequest) (*entities.O
 	if !ok {
 		return nil, badRequest("InvalidSymbol", "unsupported market")
 	}
-	amount, err := money.FromString(req.Amount)
-	if err != nil || !amount.IsPositive() {
+	amount, err := money.ParsePositiveWire(req.Amount)
+	if err != nil {
 		return nil, badRequest("AmountTooLow", "amount must be a positive decimal")
 	}
 	price := decimal.Zero
 	if exec == entities.ExecutionLimit || exec == entities.ExecutionStopLimit {
-		price, err = money.FromString(req.Price)
-		if err != nil || !price.IsPositive() {
+		price, err = money.ParsePositiveWire(req.Price)
+		if err != nil {
 			return nil, badRequest("InvalidOrderPrice", "price must be a positive decimal for limit orders")
 		}
 	}
 	stopPrice := decimal.Zero
 	if exec == entities.ExecutionStopMarket || exec == entities.ExecutionStopLimit {
-		stopPrice, err = money.FromString(req.StopPrice)
-		if err != nil || !stopPrice.IsPositive() {
+		stopPrice, err = money.ParsePositiveWire(req.StopPrice)
+		if err != nil {
 			return nil, badRequest("InvalidOrderPrice", "stopPrice must be a positive decimal for stop orders")
 		}
 	}
@@ -143,39 +166,79 @@ func (s *Service) PlaceOrder(ctx context.Context, req PlaceRequest) (*entities.O
 		StopPrice:     stopPrice,
 		Amount:        amount,
 		Status:        entities.StatusActive,
-		TotalOrderPrice: func() decimal.Decimal {
-			if price.IsPositive() {
-				return price.Mul(amount)
-			}
-			return decimal.Zero
-		}(),
+	}
+	// Ordered notional for display: limit price when present, else the stop
+	// reference for stop-market orders.
+	switch {
+	case price.IsPositive():
+		order.TotalOrderPrice = price.Mul(amount)
+	case exec == entities.ExecutionStopMarket:
+		order.TotalOrderPrice = stopPrice.Mul(amount)
 	}
 
-	// Reserve balance for orders that can rest (limit / stop). Market orders are
-	// checked-and-settled inline during matching.
-	if exec != entities.ExecutionMarket {
-		if perr := s.reserve(ctx, order, market); perr != nil {
+	if exec == entities.ExecutionMarket {
+		// Market orders never reserve: pre-check the balance against the book
+		// cost so insufficient funds surface as the real OverValueOrder.
+		res := s.engine.Match(market, order.Type, true, decimal.Zero, amount)
+		if perr := s.precheckMarketBalance(ctx, order, market, res); perr != nil {
 			return nil, perr
 		}
-	}
-
-	if err := s.store.Orders().Create(ctx, order); err != nil {
-		// best-effort release if reservation happened
-		if exec != entities.ExecutionMarket {
-			_ = s.release(ctx, order, market, order.Amount)
+		if err := s.store.Orders().Create(ctx, order); err != nil {
+			return nil, internalError(err.Error())
 		}
-		return nil, badRequest("OrderCreateFailed", err.Error())
+		if res.Filled.IsPositive() {
+			if err := s.settle(ctx, order, market, res, false); err != nil {
+				s.cancelAfterFailedFill(ctx, order, market, err)
+				return nil, badRequest("OverValueOrder", "insufficient balance")
+			}
+			s.finalize(ctx, order, market, true)
+		}
+		// No liquidity: leave Active; the sweeper fills (book or fallback).
+		return order, nil
 	}
 
-	switch exec {
-	case entities.ExecutionMarket:
-		s.executeMarket(ctx, order, market)
-	case entities.ExecutionLimit:
-		s.executeLimit(ctx, order, market)
-	case entities.ExecutionStopMarket, entities.ExecutionStopLimit:
-		// Rests until the stop triggers (handled by the sweeper). Reservation held.
+	// Resting-capable orders (limit / stop) reserve funds up front.
+	if perr := s.reserve(ctx, order, market); perr != nil {
+		return nil, perr
 	}
+	if err := s.store.Orders().Create(ctx, order); err != nil {
+		if rerr := s.release(ctx, order, market, order.Amount); rerr != nil {
+			s.logger.Error("release after failed create", zap.Error(rerr))
+		}
+		return nil, internalError(err.Error())
+	}
+	if exec == entities.ExecutionLimit {
+		s.executeLimit(ctx, order, market)
+	}
+	// Stop orders rest until the sweeper triggers them.
 	return order, nil
+}
+
+// precheckMarketBalance verifies the user can pay for a market order before it
+// is accepted. Buys are checked against the matched book cost (unknowable
+// otherwise); sells require the full order amount available, like real Nobitex.
+func (s *Service) precheckMarketBalance(ctx context.Context, o *entities.Order, m symbols.Market, res matching.Result) *Error {
+	if o.Type == entities.SideSell {
+		w, err := s.store.Wallets().GetOrCreate(ctx, o.UserID, m.Base)
+		if err != nil {
+			return internalError(err.Error())
+		}
+		if w.Active().LessThan(o.Amount) {
+			return badRequest("OverValueOrder", "insufficient balance")
+		}
+		return nil
+	}
+	if res.Filled.IsPositive() {
+		w, err := s.store.Wallets().GetOrCreate(ctx, o.UserID, m.Quote)
+		if err != nil {
+			return internalError(err.Error())
+		}
+		if w.Active().LessThan(res.QuoteTotal) {
+			return badRequest("OverValueOrder", "insufficient balance")
+		}
+	}
+	// Zero-fill buy (no book): cost unknown; checked again at fallback time.
+	return nil
 }
 
 // reserveRef is the price used to block quote for a resting buy order.
@@ -188,151 +251,220 @@ func reserveRef(o *entities.Order) decimal.Decimal {
 
 // reserve blocks funds for a resting order (quote for buys, base for sells).
 func (s *Service) reserve(ctx context.Context, o *entities.Order, m symbols.Market) *Error {
+	currency, delta := m.Base, o.Amount
 	if o.Type == entities.SideBuy {
-		need := reserveRef(o).Mul(o.Amount)
-		if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
-			UserID: o.UserID, Currency: m.Quote, BlockedDelta: need,
-			Type: entities.TxnReserve, Description: "reserve buy order",
-		}); err != nil {
-			return badRequest("OverValueOrder", "insufficient balance")
-		}
-		return nil
+		currency, delta = m.Quote, reserveRef(o).Mul(o.Amount)
 	}
 	if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
-		UserID: o.UserID, Currency: m.Base, BlockedDelta: o.Amount,
-		Type: entities.TxnReserve, Description: "reserve sell order",
+		UserID: o.UserID, Currency: currency, BlockedDelta: delta,
+		Type: entities.TxnReserve, Description: "reserve order",
 	}); err != nil {
-		return badRequest("OverValueOrder", "insufficient balance")
+		if errors.Is(err, repos.ErrInsufficientBalance) {
+			return badRequest("OverValueOrder", "insufficient balance")
+		}
+		return internalError(err.Error())
 	}
 	return nil
 }
 
-// release unblocks reserved funds for `amount` of base (sell) or amount*ref quote (buy).
+// release unblocks reserved funds for `baseAmount` of the order. It is a no-op
+// for orders that hold no reservation (market orders; triggered stop-markets).
 func (s *Service) release(ctx context.Context, o *entities.Order, m symbols.Market, baseAmount decimal.Decimal) error {
-	if baseAmount.LessThanOrEqual(decimal.Zero) {
+	if !o.HasReservation() || baseAmount.LessThanOrEqual(decimal.Zero) {
 		return nil
 	}
+	currency, delta := m.Base, baseAmount
 	if o.Type == entities.SideBuy {
-		_, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
-			UserID: o.UserID, Currency: m.Quote, BlockedDelta: reserveRef(o).Mul(baseAmount).Neg(),
-			Type: entities.TxnRelease, Description: "release order",
-		})
-		return err
+		currency, delta = m.Quote, reserveRef(o).Mul(baseAmount)
+		if delta.LessThanOrEqual(decimal.Zero) {
+			return nil
+		}
 	}
 	_, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
-		UserID: o.UserID, Currency: m.Base, BlockedDelta: baseAmount.Neg(),
+		UserID: o.UserID, Currency: currency, BlockedDelta: delta.Neg(),
 		Type: entities.TxnRelease, Description: "release order",
 	})
 	return err
 }
 
-// executeMarket fills a market order against the book (or schedules a fallback
-// fill when there is no live liquidity).
-func (s *Service) executeMarket(ctx context.Context, o *entities.Order, m symbols.Market) {
-	res := s.engine.Match(m, o.Type, true, decimal.Zero, o.Unmatched())
-	if res.Filled.IsZero() {
-		s.scheduleFallback(o, m)
-		return
-	}
-	s.settle(ctx, o, m, res, false)
-	// Market orders do not rest; whatever filled is final.
-	s.finalize(ctx, o, m, true)
-}
-
-// executeLimit fills the crossable portion; any remainder rests Active.
+// executeLimit fills the crossable portion of a limit-behaving order; any
+// remainder rests Active for the sweeper.
 func (s *Service) executeLimit(ctx context.Context, o *entities.Order, m symbols.Market) {
 	res := s.engine.Match(m, o.Type, false, o.Price, o.Unmatched())
-	if !res.Filled.IsZero() {
-		s.settle(ctx, o, m, res, true)
+	if res.Filled.IsPositive() {
+		if err := s.settle(ctx, o, m, res, true); err != nil {
+			// Reserved orders cannot fail the debit on balance grounds; this is
+			// a backend fault. Leave the order Active for a later sweep.
+			s.logger.Error("limit settle failed", zap.Int64("order", o.ID), zap.Error(err))
+			return
+		}
 	}
 	s.finalize(ctx, o, m, false)
 }
 
+// executeMarketFill fills a market-behaving order against the current book.
+// Returns true when the order reached a terminal state.
+func (s *Service) executeMarketFill(ctx context.Context, o *entities.Order, m symbols.Market) bool {
+	res := s.engine.Match(m, o.Type, true, decimal.Zero, o.Unmatched())
+	if !res.Filled.IsPositive() {
+		return false
+	}
+	if err := s.settle(ctx, o, m, res, false); err != nil {
+		s.cancelAfterFailedFill(ctx, o, m, err)
+		return true
+	}
+	s.finalize(ctx, o, m, true)
+	return true
+}
+
+// fallbackFill fills a market-behaving order at the last trade price (or the
+// configured placeholder) when no book liquidity has appeared. With no usable
+// reference price, or an uncovered debit, the order is canceled.
+func (s *Service) fallbackFill(ctx context.Context, o *entities.Order, m symbols.Market) {
+	ref := s.fallbackPrice
+	if b, ok := s.md.GetBook(m.Dash()); ok && b.LastTradePrice != "" {
+		if p := money.MustFromString(b.LastTradePrice); p.IsPositive() {
+			ref = p
+		}
+	}
+	if !ref.IsPositive() {
+		s.cancelAfterFailedFill(ctx, o, m, errors.New("no reference price for fallback fill"))
+		return
+	}
+	fillQty := o.Unmatched()
+	res := matching.Result{
+		Fills:      []matching.Fill{{Price: ref, Amount: fillQty}},
+		Filled:     fillQty,
+		QuoteTotal: ref.Mul(fillQty),
+	}
+	if err := s.settle(ctx, o, m, res, false); err != nil {
+		s.cancelAfterFailedFill(ctx, o, m, err)
+		return
+	}
+	s.finalize(ctx, o, m, true)
+	s.logger.Info("fallback fill", zap.Int64("order", o.ID), zap.String("price", money.String(ref)))
+}
+
+// cancelAfterFailedFill releases any reservation and cancels the order.
+func (s *Service) cancelAfterFailedFill(ctx context.Context, o *entities.Order, m symbols.Market, cause error) {
+	s.logger.Warn("fill aborted, canceling order", zap.Int64("order", o.ID), zap.Error(cause))
+	if err := s.release(ctx, o, m, o.Unmatched()); err != nil {
+		s.logger.Error("release on aborted fill", zap.Int64("order", o.ID), zap.Error(err))
+	}
+	o.Status = entities.StatusCanceled
+	if err := s.store.Orders().Update(ctx, o); err != nil {
+		s.logger.Error("persist canceled order", zap.Int64("order", o.ID), zap.Error(err))
+	}
+}
+
 // settle applies balances, persists trades and updates the order's fill fields.
-// atLimitPrice=true fills at the order's limit price; otherwise at the book VWAP.
-func (s *Service) settle(ctx context.Context, o *entities.Order, m symbols.Market, res matching.Result, atLimitPrice bool) {
+// atLimitPrice=true fills at the order's limit price (consuming the exact
+// reservation); otherwise at the book prices/VWAP.
+//
+// The debit leg gates everything: if it fails, settle returns the error with NO
+// side effects. A credit-leg failure after a successful debit (backend fault
+// mid-settlement) is logged loudly and settlement continues, so the order
+// finalizes and the sweeper cannot double-debit by retrying.
+func (s *Service) settle(ctx context.Context, o *entities.Order, m symbols.Market, res matching.Result, atLimitPrice bool) error {
 	filled := res.Filled
 	quote := res.QuoteTotal
-	avg := res.Avg()
 	if atLimitPrice {
-		avg = o.Price
 		quote = o.Price.Mul(filled)
 	}
-	reserved := o.Execution != entities.ExecutionMarket
+	reserved := o.HasReservation()
+
+	var feeAmount decimal.Decimal
+	var feeCurrency string
 
 	if o.Type == entities.SideBuy {
-		feeBase := filled.Mul(s.feeRate)
-		// debit quote (from block if reserved), credit base minus fee
+		feeAmount = filled.Mul(s.feeRate) // fee from received base
+		feeCurrency = m.Base
 		blocked := decimal.Zero
 		if reserved {
 			blocked = quote.Neg()
 		}
-		_, _ = s.store.Wallets().Apply(ctx, repos.WalletMutation{
+		if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
 			UserID: o.UserID, Currency: m.Quote, BalanceDelta: quote.Neg(), BlockedDelta: blocked,
 			Type: entities.TxnTrade, Description: "buy debit",
-		})
-		_, _ = s.store.Wallets().Apply(ctx, repos.WalletMutation{
-			UserID: o.UserID, Currency: m.Base, BalanceDelta: filled.Sub(feeBase),
+		}); err != nil {
+			return err
+		}
+		if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
+			UserID: o.UserID, Currency: m.Base, BalanceDelta: filled.Sub(feeAmount),
 			Type: entities.TxnTrade, Description: "buy credit",
-		})
-		o.Fee = o.Fee.Add(feeBase)
-		s.recordTrades(ctx, o, m, res, atLimitPrice, feeBase, m.Base)
+		}); err != nil {
+			s.logger.Error("CRITICAL: buy credit failed after debit — balances inconsistent",
+				zap.Int64("order", o.ID), zap.Error(err))
+		}
 	} else {
-		feeQuote := quote.Mul(s.feeRate)
+		feeAmount = quote.Mul(s.feeRate) // fee from received quote
+		feeCurrency = m.Quote
 		blocked := decimal.Zero
 		if reserved {
 			blocked = filled.Neg()
 		}
-		_, _ = s.store.Wallets().Apply(ctx, repos.WalletMutation{
+		if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
 			UserID: o.UserID, Currency: m.Base, BalanceDelta: filled.Neg(), BlockedDelta: blocked,
 			Type: entities.TxnTrade, Description: "sell debit",
-		})
-		_, _ = s.store.Wallets().Apply(ctx, repos.WalletMutation{
-			UserID: o.UserID, Currency: m.Quote, BalanceDelta: quote.Sub(feeQuote),
+		}); err != nil {
+			return err
+		}
+		if _, err := s.store.Wallets().Apply(ctx, repos.WalletMutation{
+			UserID: o.UserID, Currency: m.Quote, BalanceDelta: quote.Sub(feeAmount),
 			Type: entities.TxnTrade, Description: "sell credit",
-		})
-		o.Fee = o.Fee.Add(feeQuote)
-		s.recordTrades(ctx, o, m, res, atLimitPrice, feeQuote, m.Quote)
+		}); err != nil {
+			s.logger.Error("CRITICAL: sell credit failed after debit — balances inconsistent",
+				zap.Int64("order", o.ID), zap.Error(err))
+		}
 	}
 
-	// Update fill aggregates (recompute VWAP across all fills so far).
-	prevQuote := o.TotalPrice
+	o.Fee = o.Fee.Add(feeAmount)
+	s.recordTrades(ctx, o, m, res, atLimitPrice, feeAmount, feeCurrency)
+
 	o.MatchedAmount = o.MatchedAmount.Add(filled)
-	o.TotalPrice = prevQuote.Add(quote)
+	o.TotalPrice = o.TotalPrice.Add(quote)
 	if o.MatchedAmount.IsPositive() {
 		o.AveragePrice = o.TotalPrice.Div(o.MatchedAmount)
 	}
-	_ = avg
+	return nil
 }
 
+// recordTrades persists one trade row per fill, distributing the fee
+// proportionally with the rounding remainder assigned to the last fill so the
+// per-trade fees sum exactly to the order fee delta.
 func (s *Service) recordTrades(ctx context.Context, o *entities.Order, m symbols.Market, res matching.Result, atLimitPrice bool, totalFee decimal.Decimal, feeCcy string) {
-	for _, f := range res.Fills {
+	assigned := decimal.Zero
+	for i, f := range res.Fills {
 		price := f.Price
 		if atLimitPrice {
 			price = o.Price
 		}
-		total := price.Mul(f.Amount)
-		// Distribute fee proportionally to fill size.
-		fee := decimal.Zero
-		if res.Filled.IsPositive() {
+		var fee decimal.Decimal
+		if i == len(res.Fills)-1 {
+			fee = totalFee.Sub(assigned)
+		} else if res.Filled.IsPositive() {
 			fee = totalFee.Mul(f.Amount).Div(res.Filled)
+			assigned = assigned.Add(fee)
 		}
-		_ = s.store.Trades().Create(ctx, &entities.Trade{
+		if err := s.store.Trades().Create(ctx, &entities.Trade{
 			OrderID: o.ID, UserID: o.UserID, SrcCurrency: m.Base, DstCurrency: m.Quote,
-			Type: o.Type, Price: price, Amount: f.Amount, Total: total,
+			Type: o.Type, Price: price, Amount: f.Amount, Total: price.Mul(f.Amount),
 			Fee: fee, FeeCurrency: feeCcy, IsMaker: false,
-		})
+		}); err != nil {
+			s.logger.Error("persist trade", zap.Int64("order", o.ID), zap.Error(err))
+		}
 	}
 }
 
-// finalize sets terminal status and releases any leftover reservation.
-func (s *Service) finalize(ctx context.Context, o *entities.Order, m symbols.Market, market bool) {
+// finalize sets terminal status. Market-behaving orders never rest once they
+// have traded: whatever filled is final (partial=true when short).
+func (s *Service) finalize(ctx context.Context, o *entities.Order, m symbols.Market, marketLike bool) {
 	unmatched := o.Unmatched()
-	done := unmatched.LessThanOrEqual(decimal.Zero) || market
-	if done {
-		if !market && unmatched.IsPositive() {
-			// market order left an unfilled remainder (thin book): release its block
-			_ = s.release(ctx, o, m, unmatched)
+	if unmatched.LessThanOrEqual(decimal.Zero) || marketLike {
+		if marketLike && unmatched.IsPositive() {
+			if err := s.release(ctx, o, m, unmatched); err != nil {
+				s.logger.Error("release market remainder", zap.Int64("order", o.ID), zap.Error(err))
+			}
 		}
 		o.Status = entities.StatusDone
 		o.Partial = o.MatchedAmount.IsPositive() && o.MatchedAmount.LessThan(o.Amount)
@@ -340,36 +472,12 @@ func (s *Service) finalize(ctx context.Context, o *entities.Order, m symbols.Mar
 		o.Status = entities.StatusActive
 		o.Partial = o.MatchedAmount.IsPositive()
 	}
-	_ = s.store.Orders().Update(ctx, o)
-}
-
-// scheduleFallback fills a market order after fallbackDelay at the last trade
-// price (or configured fallback price), preserving the old stub's laptop
-// behaviour when there is no live book.
-func (s *Service) scheduleFallback(o *entities.Order, m symbols.Market) {
-	orderID := o.ID
-	time.AfterFunc(s.fallbackDelay, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		ctx := context.Background()
-		cur, err := s.store.Orders().Get(ctx, orderID)
-		if err != nil || cur.Status != entities.StatusActive {
-			return
-		}
-		ref := s.fallbackPrice
-		if b, ok := s.md.GetBook(m.Dash()); ok && b.LastTradePrice != "" {
-			ref = money.MustFromString(b.LastTradePrice)
-		}
-		fillQty := cur.Unmatched()
-		res := matching.Result{
-			Fills:      []matching.Fill{{Price: ref, Amount: fillQty}},
-			Filled:     fillQty,
-			QuoteTotal: ref.Mul(fillQty),
-		}
-		s.settle(ctx, cur, m, res, false)
-		s.finalize(ctx, cur, m, true)
-		s.logger.Info("fallback fill", zap.Int64("order", orderID), zap.String("price", money.String(ref)))
-	})
+	if err := s.store.Orders().Update(ctx, o); err != nil {
+		// An unpersisted fill would be re-settled by the sweeper (double debit)
+		// for limit orders; surface loudly.
+		s.logger.Error("CRITICAL: persist order after settlement failed",
+			zap.Int64("order", o.ID), zap.Error(err))
+	}
 }
 
 // GetOrder returns an order if it belongs to userID.
@@ -399,7 +507,13 @@ func (s *Service) Cancel(ctx context.Context, userID, id int64) (*entities.Order
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, err := s.store.Orders().Get(ctx, id)
-	if err != nil || o.UserID != userID {
+	if errors.Is(err, repos.ErrNotFound) {
+		return nil, &Error{Code: "OrderNotFound", Message: "order not found", HTTP: 404}
+	}
+	if err != nil {
+		return nil, internalError(err.Error())
+	}
+	if o.UserID != userID {
 		return nil, &Error{Code: "OrderNotFound", Message: "order not found", HTTP: 404}
 	}
 	if o.Status == entities.StatusDone {
@@ -409,9 +523,13 @@ func (s *Service) Cancel(ctx context.Context, userID, id int64) (*entities.Order
 		return o, nil
 	}
 	m, _ := symbols.FromCurrencies(o.SrcCurrency, o.DstCurrency)
-	_ = s.release(ctx, o, m, o.Unmatched())
+	if err := s.release(ctx, o, m, o.Unmatched()); err != nil {
+		s.logger.Error("release on cancel", zap.Int64("order", o.ID), zap.Error(err))
+	}
 	o.Status = entities.StatusCanceled
-	_ = s.store.Orders().Update(ctx, o)
+	if err := s.store.Orders().Update(ctx, o); err != nil {
+		return nil, internalError(err.Error())
+	}
 	return o, nil
 }
 
@@ -433,10 +551,15 @@ func (s *Service) MassCancel(ctx context.Context, userID int64, src, dst string)
 	n := 0
 	for _, o := range orders {
 		m, _ := symbols.FromCurrencies(o.SrcCurrency, o.DstCurrency)
-		_ = s.release(ctx, o, m, o.Unmatched())
+		if err := s.release(ctx, o, m, o.Unmatched()); err != nil {
+			s.logger.Error("release on mass-cancel", zap.Int64("order", o.ID), zap.Error(err))
+			continue
+		}
 		o.Status = entities.StatusCanceled
 		if err := s.store.Orders().Update(ctx, o); err == nil {
 			n++
+		} else {
+			s.logger.Error("persist mass-cancel", zap.Int64("order", o.ID), zap.Error(err))
 		}
 	}
 	return n, nil

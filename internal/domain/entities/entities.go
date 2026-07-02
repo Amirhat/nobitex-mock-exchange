@@ -97,12 +97,16 @@ type WalletTransaction struct {
 }
 
 // Order is a spot order.
+//
+// Execution is IMMUTABLE after placement (the wire `execution` field must keep
+// reporting what the client placed). A stop order that has fired is marked with
+// Triggered=true and thereafter behaves like its non-stop form.
 type Order struct {
 	ID              int64
 	UserID          int64
 	ClientOrderID   string
 	Type            string // buy | sell
-	Execution       string // Market | Limit | StopMarket | StopLimit
+	Execution       string // Market | Limit | StopMarket | StopLimit (immutable)
 	SrcCurrency     string // base, lowercase
 	DstCurrency     string // quote, lowercase (rls | usdt)
 	Price           decimal.Decimal
@@ -115,6 +119,7 @@ type Order struct {
 	TotalOrderPrice decimal.Decimal // ordered notional (amount * price)
 	Status          string          // Active | Done | Canceled
 	Partial         bool
+	Triggered       bool // stop orders only: the stop price has fired
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -127,6 +132,33 @@ func (o Order) IsMarket() bool {
 // IsStop reports a stop order (trigger on stop price).
 func (o Order) IsStop() bool {
 	return o.Execution == ExecutionStopMarket || o.Execution == ExecutionStopLimit
+}
+
+// StopPending reports a stop order whose trigger has not fired yet.
+func (o Order) StopPending() bool { return o.IsStop() && !o.Triggered }
+
+// EffectiveMarket reports whether the order currently behaves as a market order
+// (plain market, or a stop-market whose trigger fired).
+func (o Order) EffectiveMarket() bool {
+	return o.Execution == ExecutionMarket || (o.Execution == ExecutionStopMarket && o.Triggered)
+}
+
+// EffectiveLimit reports whether the order currently behaves as a limit order.
+func (o Order) EffectiveLimit() bool {
+	return o.Execution == ExecutionLimit || (o.Execution == ExecutionStopLimit && o.Triggered)
+}
+
+// HasReservation reports whether blocked funds are currently held for this
+// order. Market orders never reserve; a stop-market's reservation is released
+// at trigger time (it then debits free balance like a plain market order).
+func (o Order) HasReservation() bool {
+	if o.Execution == ExecutionMarket {
+		return false
+	}
+	if o.Execution == ExecutionStopMarket && o.Triggered {
+		return false
+	}
+	return true
 }
 
 // Unmatched returns the remaining unfilled amount.

@@ -141,14 +141,26 @@ func TestRestingLimitBlocksAndCancelReleases(t *testing.T) {
 	}
 }
 
+// newFallbackService builds a service over an EMPTY market (no book) with a
+// configured placeholder fallback price of 100 rials.
+func newFallbackService(store *memory.Store) *Service {
+	md := marketdata.New()
+	cfg := &config.Config{
+		Fees: config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
+		Market: config.MarketConfig{
+			FallbackFillDelay: time.Millisecond,
+			MatchInterval:     10 * time.Millisecond,
+			FallbackPrice:     "100",
+		},
+	}
+	return New(store, md, cfg, zap.NewNop())
+}
+
 func TestMarketFallbackFillWhenNoBook(t *testing.T) {
 	store := memory.New()
-	md := marketdata.New() // empty: no book
-	cfg := &config.Config{
-		Fees:   config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
-		Market: config.MarketConfig{FallbackFillDelay: 20 * time.Millisecond, MatchInterval: 50 * time.Millisecond},
-	}
-	svc := New(store, md, cfg, zap.NewNop())
+	svc := newFallbackService(store)
+	credit(t, store, "rls", "1000")
+
 	o, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
 		UserID: userID, Type: "buy", Execution: "market",
 		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001",
@@ -156,11 +168,218 @@ func TestMarketFallbackFillWhenNoBook(t *testing.T) {
 	if perr != nil {
 		t.Fatal(perr)
 	}
-	// initially active (awaiting fallback timer)
-	time.Sleep(80 * time.Millisecond)
+	// Fallback fills are sweep-driven now (survives restarts, no timer leaks).
+	time.Sleep(5 * time.Millisecond)
+	svc.sweep()
+
 	got, _ := store.Orders().Get(context.Background(), o.ID)
 	if got.Status != entities.StatusDone {
 		t.Fatalf("fallback did not fill: status = %s", got.Status)
+	}
+	// Debit must have happened at the fallback price: 0.001 * 100 = 0.1 rls.
+	if b := bal(t, store, "rls"); b != "999.9" {
+		t.Errorf("rls balance = %s, want 999.9", b)
+	}
+	if b := bal(t, store, "btc"); b != "0.0009975" {
+		t.Errorf("btc balance = %s, want 0.0009975 (fee deducted)", b)
+	}
+}
+
+// Regression (review C1): a market fill whose debit cannot be covered must
+// never credit the received asset. With no balance at all, the fallback fill
+// aborts and the order is canceled — no minted funds.
+func TestFallbackInsufficientBalanceCancels(t *testing.T) {
+	store := memory.New()
+	svc := newFallbackService(store)
+	// no rls credited at all
+
+	o, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "buy", Execution: "market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	time.Sleep(5 * time.Millisecond)
+	svc.sweep()
+
+	got, _ := store.Orders().Get(context.Background(), o.ID)
+	if got.Status != entities.StatusCanceled {
+		t.Fatalf("uncovered fallback fill should cancel, got %s", got.Status)
+	}
+	if b := bal(t, store, "btc"); b != "0" {
+		t.Fatalf("btc minted from nothing: %s", b)
+	}
+}
+
+// Regression (review C1): market orders with a live book are balance-prechecked
+// and rejected with the real Nobitex OverValueOrder code.
+func TestMarketBuyInsufficientBalanceRejected(t *testing.T) {
+	svc, store, _ := setup(t)
+	credit(t, store, "rls", "1000") // book cost for 0.001 BTC is ~103,300,000
+
+	_, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "buy", Execution: "market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001",
+	})
+	if perr == nil || perr.Code != "OverValueOrder" {
+		t.Fatalf("expected OverValueOrder, got %v", perr)
+	}
+	if b := bal(t, store, "btc"); b != "0" {
+		t.Fatalf("btc credited despite rejection: %s", b)
+	}
+	orders, _ := store.Orders().List(context.Background(), repos.OrderFilter{UserID: userID})
+	if len(orders) != 0 {
+		t.Fatalf("rejected order was persisted: %d rows", len(orders))
+	}
+}
+
+func TestMarketSellInsufficientBalanceRejected(t *testing.T) {
+	svc, store, _ := setup(t)
+	credit(t, store, "btc", "0.0001") // selling 0.001
+
+	_, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "sell", Execution: "market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001",
+	})
+	if perr == nil || perr.Code != "OverValueOrder" {
+		t.Fatalf("expected OverValueOrder, got %v", perr)
+	}
+}
+
+// Regression (review C2): canceling a market order (which never reserved) must
+// not release blocked funds belonging to OTHER orders.
+func TestCancelMarketOrderNoSpuriousRelease(t *testing.T) {
+	store := memory.New()
+	svc := newFallbackService(store) // empty book: market orders rest until swept
+	credit(t, store, "btc", "1")
+
+	// A resting limit sell blocks the full 1 BTC.
+	limit, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "sell", Execution: "limit",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "1", Price: "103000000000",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if limit.Status != entities.StatusActive {
+		t.Fatalf("limit should rest, got %s", limit.Status)
+	}
+	// Market sell 0.5: precheck requires 0.5 ACTIVE — everything is blocked by
+	// the limit order, so this must be rejected outright.
+	_, perr = svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "sell", Execution: "market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.5",
+	})
+	if perr == nil || perr.Code != "OverValueOrder" {
+		t.Fatalf("expected OverValueOrder for fully-blocked balance, got %v", perr)
+	}
+
+	// Cancel the limit, top up, place + cancel a market sell: blocked stays 0.
+	if _, perr := svc.Cancel(context.Background(), userID, limit.ID); perr != nil {
+		t.Fatal(perr)
+	}
+	mo, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "sell", Execution: "market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.5",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if _, perr := svc.Cancel(context.Background(), userID, mo.ID); perr != nil {
+		t.Fatal(perr)
+	}
+	w, _ := store.Wallets().Get(context.Background(), userID, "btc")
+	if !w.Blocked.IsZero() {
+		t.Fatalf("cancel of unreserved market order changed blocked: %s", money.String(w.Blocked))
+	}
+}
+
+// Regression (review C3/M1): a fired stop keeps its placed execution on the
+// wire (Triggered flag persisted instead), and repeated sweeps never release
+// the reservation twice.
+func TestStopMarketTriggerImmutableExecutionNoDoubleRelease(t *testing.T) {
+	store := memory.New()
+	md := marketdata.New()
+	cfg := &config.Config{
+		Fees:   config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
+		Market: config.MarketConfig{FallbackFillDelay: time.Hour, MatchInterval: 10 * time.Millisecond, FallbackPrice: "0"},
+	}
+	svc := New(store, md, cfg, zap.NewNop())
+	credit(t, store, "rls", "1000000")
+
+	o, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "buy", Execution: "stop_market",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001", StopPrice: "100",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	w, _ := store.Wallets().Get(context.Background(), userID, "rls")
+	if money.String(w.Blocked) != "0.1" { // 0.001 * 100
+		t.Fatalf("reserve = %s, want 0.1", money.String(w.Blocked))
+	}
+
+	// Trigger: a trade at/above the stop price, but an EMPTY book (no asks), so
+	// the triggered order cannot fill and stays Active.
+	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano())
+	svc.sweep()
+
+	got, _ := store.Orders().Get(context.Background(), o.ID)
+	if got.Execution != entities.ExecutionStopMarket {
+		t.Fatalf("execution mutated to %s; must stay StopMarket on the wire", got.Execution)
+	}
+	if !got.Triggered {
+		t.Fatal("trigger not persisted")
+	}
+	if got.Status != entities.StatusActive {
+		t.Fatalf("status = %s, want Active (no liquidity, fallback disabled)", got.Status)
+	}
+	w, _ = store.Wallets().Get(context.Background(), userID, "rls")
+	if !w.Blocked.IsZero() {
+		t.Fatalf("stop reservation not released at trigger: %s", money.String(w.Blocked))
+	}
+
+	// Sweep repeatedly: the persisted Triggered flag means no re-trigger and no
+	// further releases (blocked must remain exactly zero, not go negative or
+	// drain other reservations).
+	svc.sweep()
+	svc.sweep()
+	w, _ = store.Wallets().Get(context.Background(), userID, "rls")
+	if !w.Blocked.IsZero() {
+		t.Fatalf("blocked drifted after repeated sweeps: %s", money.String(w.Blocked))
+	}
+}
+
+// Resting limit orders are filled by the sweeper once the book crosses.
+func TestSweeperFillsRestingLimit(t *testing.T) {
+	svc, store, md := setup(t)
+	credit(t, store, "rls", "100000000000")
+
+	o, perr := svc.PlaceOrder(context.Background(), PlaceRequest{
+		UserID: userID, Type: "buy", Execution: "limit",
+		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001", Price: "90000000000",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if o.Status != entities.StatusActive {
+		t.Fatalf("should rest, got %s", o.Status)
+	}
+	// Book moves down: best ask now crosses the limit.
+	md.ApplyOrderbook("BTC-IRT",
+		[][2]string{{"89000000000", "1"}},
+		[][2]string{{"88000000000", "1"}},
+		time.Now().UnixNano())
+	svc.sweep()
+
+	got, _ := store.Orders().Get(context.Background(), o.ID)
+	if got.Status != entities.StatusDone {
+		t.Fatalf("sweeper did not fill crossed limit: %s", got.Status)
+	}
+	// Fills at the LIMIT price (reservation-exact): 0.001*90000000000 spent.
+	if b := bal(t, store, "rls"); b != "99910000000" {
+		t.Errorf("rls = %s, want 99910000000", b)
 	}
 }
 

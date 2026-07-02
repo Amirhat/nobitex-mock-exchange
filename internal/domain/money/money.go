@@ -6,6 +6,7 @@
 package money
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/shopspring/decimal"
@@ -40,13 +41,41 @@ func FromString(s string) (decimal.Decimal, error) {
 	return decimal.NewFromString(s)
 }
 
-// MustFromString parses or returns zero on error (for trusted internal values).
+// MustFromString parses or returns zero on error. Use ONLY for display/feed
+// paths where a corrupt value should degrade, never for balance mutations
+// (repos must use FromString and fail).
 func MustFromString(s string) decimal.Decimal {
 	d, err := FromString(s)
 	if err != nil {
 		return decimal.Zero
 	}
 	return d
+}
+
+// maxWireLen bounds client-supplied decimal strings. 40 chars keeps every
+// derived product (price*amount, fee) comfortably inside the VARCHAR(64)
+// money columns: 12-digit rial prices x 40-char amounts stay < 64 chars.
+const maxWireLen = 40
+
+// ParsePositiveWire parses a client-supplied monetary string with strict
+// rules: bounded length, plain decimal notation only (no exponent), and
+// strictly positive. This is the single entry point for order/admin amounts.
+func ParsePositiveWire(s string) (decimal.Decimal, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxWireLen {
+		return decimal.Zero, errors.New("invalid decimal length")
+	}
+	if strings.ContainsAny(s, "eE") {
+		return decimal.Zero, errors.New("exponent notation not accepted")
+	}
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if !d.IsPositive() {
+		return decimal.Zero, errors.New("must be positive")
+	}
+	return d, nil
 }
 
 // RialsToToman divides a rial value by 10 to obtain Toman — used ONLY for OHLCV

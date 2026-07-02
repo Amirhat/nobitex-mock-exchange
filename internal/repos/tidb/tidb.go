@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -220,8 +221,18 @@ func (r *walletRepo) Apply(ctx context.Context, m repos.WalletMutation) (*entiti
 	if err != nil {
 		return nil, err
 	}
-	newBal := money.MustFromString(balStr).Add(m.BalanceDelta)
-	newBlk := money.MustFromString(blkStr).Add(m.BlockedDelta)
+	// Strict parse: a corrupt persisted balance must abort the mutation, not
+	// silently become zero and get overwritten.
+	bal, err := money.FromString(balStr)
+	if err != nil {
+		return nil, fmt.Errorf("corrupt balance for wallet %d: %w", id, err)
+	}
+	blk, err := money.FromString(blkStr)
+	if err != nil {
+		return nil, fmt.Errorf("corrupt blocked for wallet %d: %w", id, err)
+	}
+	newBal := bal.Add(m.BalanceDelta)
+	newBlk := blk.Add(m.BlockedDelta)
 	if newBal.IsNegative() || newBlk.IsNegative() || newBlk.GreaterThan(newBal) {
 		return nil, repos.ErrInsufficientBalance
 	}
@@ -307,7 +318,7 @@ func scanWalletRows(rows *sql.Rows) (*entities.Wallet, error) {
 
 type orderRepo struct{ db *sql.DB }
 
-const orderCols = "id, user_id, client_order_id, type, execution, src_currency, dst_currency, price, stop_price, amount, matched_amount, average_price, fee, total_price, total_order_price, status, partial, created_at, updated_at"
+const orderCols = "id, user_id, client_order_id, type, execution, src_currency, dst_currency, price, stop_price, amount, matched_amount, average_price, fee, total_price, total_order_price, status, partial, triggered, created_at, updated_at"
 
 func (r *orderRepo) Create(ctx context.Context, o *entities.Order) error {
 	if o.CreatedAt.IsZero() {
@@ -315,12 +326,12 @@ func (r *orderRepo) Create(ctx context.Context, o *entities.Order) error {
 	}
 	o.UpdatedAt = o.CreatedAt
 	res, err := r.db.ExecContext(ctx,
-		"INSERT INTO orders (user_id, client_order_id, type, execution, src_currency, dst_currency, price, stop_price, amount, matched_amount, average_price, fee, total_price, total_order_price, status, partial, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"INSERT INTO orders (user_id, client_order_id, type, execution, src_currency, dst_currency, price, stop_price, amount, matched_amount, average_price, fee, total_price, total_order_price, status, partial, triggered, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		o.UserID, o.ClientOrderID, o.Type, o.Execution, o.SrcCurrency, o.DstCurrency,
 		money.String(o.Price), money.String(o.StopPrice), money.String(o.Amount),
 		money.String(o.MatchedAmount), money.String(o.AveragePrice), money.String(o.Fee),
 		money.String(o.TotalPrice), money.String(o.TotalOrderPrice), o.Status, o.Partial,
-		o.CreatedAt, o.UpdatedAt)
+		o.Triggered, o.CreatedAt, o.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -335,10 +346,10 @@ func (r *orderRepo) Get(ctx context.Context, id int64) (*entities.Order, error) 
 func (r *orderRepo) Update(ctx context.Context, o *entities.Order) error {
 	o.UpdatedAt = nowUTC()
 	_, err := r.db.ExecContext(ctx,
-		"UPDATE orders SET price=?, stop_price=?, matched_amount=?, average_price=?, fee=?, total_price=?, total_order_price=?, status=?, partial=?, updated_at=? WHERE id=?",
+		"UPDATE orders SET price=?, stop_price=?, matched_amount=?, average_price=?, fee=?, total_price=?, total_order_price=?, status=?, partial=?, triggered=?, updated_at=? WHERE id=?",
 		money.String(o.Price), money.String(o.StopPrice), money.String(o.MatchedAmount),
 		money.String(o.AveragePrice), money.String(o.Fee), money.String(o.TotalPrice),
-		money.String(o.TotalOrderPrice), o.Status, o.Partial, o.UpdatedAt, o.ID)
+		money.String(o.TotalOrderPrice), o.Status, o.Partial, o.Triggered, o.UpdatedAt, o.ID)
 	return err
 }
 
@@ -396,10 +407,10 @@ type scanner interface {
 func scanOrderInto(sc scanner) (*entities.Order, error) {
 	var o entities.Order
 	var price, stop, amount, matched, avg, fee, total, totalOrder string
-	var partial int
+	var partial, triggered int
 	err := sc.Scan(&o.ID, &o.UserID, &o.ClientOrderID, &o.Type, &o.Execution, &o.SrcCurrency,
 		&o.DstCurrency, &price, &stop, &amount, &matched, &avg, &fee, &total, &totalOrder,
-		&o.Status, &partial, &o.CreatedAt, &o.UpdatedAt)
+		&o.Status, &partial, &triggered, &o.CreatedAt, &o.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +423,7 @@ func scanOrderInto(sc scanner) (*entities.Order, error) {
 	o.TotalPrice = money.MustFromString(total)
 	o.TotalOrderPrice = money.MustFromString(totalOrder)
 	o.Partial = partial != 0
+	o.Triggered = triggered != 0
 	return &o, nil
 }
 

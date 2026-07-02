@@ -41,15 +41,13 @@ func RequestLogger(logger *zap.Logger, logBodies bool) fiber.Handler {
 	}
 }
 
-// authPreview returns a short, non-secret description of the auth header present.
+// authPreview names the auth mechanism present without logging any credential
+// material (tokens must never reach the logs, even truncated).
 func authPreview(c fiber.Ctx) string {
-	if a := c.Get(fiber.HeaderAuthorization); a != "" {
-		if len(a) > 16 {
-			return a[:16] + "…"
-		}
-		return a
+	if c.Get(fiber.HeaderAuthorization) != "" {
+		return "Token"
 	}
-	if k := c.Get("Nobitex-Key"); k != "" {
+	if c.Get("Nobitex-Key") != "" {
 		return "Nobitex-Key"
 	}
 	return "-"

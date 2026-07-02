@@ -61,15 +61,15 @@ func New() *Store {
 	}
 }
 
-func (s *Store) Kind() string                    { return "memory" }
-func (s *Store) Ping(context.Context) error      { return nil }
-func (s *Store) Close() error                    { return nil }
-func (s *Store) Users() repos.UserRepo           { return (*userRepo)(s) }
-func (s *Store) Tokens() repos.TokenRepo         { return (*tokenRepo)(s) }
-func (s *Store) APIKeys() repos.APIKeyRepo       { return (*apiKeyRepo)(s) }
-func (s *Store) Wallets() repos.WalletRepo       { return (*walletRepo)(s) }
-func (s *Store) Orders() repos.OrderRepo         { return (*orderRepo)(s) }
-func (s *Store) Trades() repos.TradeRepo         { return (*tradeRepo)(s) }
+func (s *Store) Kind() string               { return "memory" }
+func (s *Store) Ping(context.Context) error { return nil }
+func (s *Store) Close() error               { return nil }
+func (s *Store) Users() repos.UserRepo      { return (*userRepo)(s) }
+func (s *Store) Tokens() repos.TokenRepo    { return (*tokenRepo)(s) }
+func (s *Store) APIKeys() repos.APIKeyRepo  { return (*apiKeyRepo)(s) }
+func (s *Store) Wallets() repos.WalletRepo  { return (*walletRepo)(s) }
+func (s *Store) Orders() repos.OrderRepo    { return (*orderRepo)(s) }
+func (s *Store) Trades() repos.TradeRepo    { return (*tradeRepo)(s) }
 
 func now() time.Time { return time.Now().UTC() }
 
@@ -294,6 +294,9 @@ func (r *walletRepo) Apply(_ context.Context, m repos.WalletMutation) (*entities
 }
 
 func (r *walletRepo) ListTransactions(_ context.Context, userID int64, currency string, limit int) ([]*entities.WalletTransaction, error) {
+	if limit <= 0 {
+		limit = 100 // parity with the TiDB implementation's default
+	}
 	s := (*Store)(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -368,10 +371,13 @@ func (r *orderRepo) List(_ context.Context, f repos.OrderFilter) ([]*entities.Or
 		if f.UserID != 0 && o.UserID != f.UserID {
 			continue
 		}
-		if f.OnlyOpen && o.Status != entities.StatusActive {
-			continue
-		}
-		if f.Status != "" && o.Status != f.Status {
+		// OnlyOpen takes precedence over Status (same else-if semantics as the
+		// TiDB implementation, keeping backends behaviorally identical).
+		if f.OnlyOpen {
+			if o.Status != entities.StatusActive {
+				continue
+			}
+		} else if f.Status != "" && o.Status != f.Status {
 			continue
 		}
 		if f.SrcCurrency != "" && o.SrcCurrency != f.SrcCurrency {

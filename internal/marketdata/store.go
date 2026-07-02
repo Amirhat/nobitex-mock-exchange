@@ -8,7 +8,6 @@
 package marketdata
 
 import (
-	"sort"
 	"sync"
 
 	"nobitex-exchange/internal/domain/money"
@@ -278,17 +277,4 @@ func cloneBook(b Book) Book {
 	nb.Bids = append([]Level(nil), b.Bids...)
 	nb.Asks = append([]Level(nil), b.Asks...)
 	return nb
-}
-
-// sortLevels keeps bids descending and asks ascending (defensive; feed data is
-// already ordered by Nobitex).
-func sortLevels(levels []Level, ascending bool) {
-	sort.SliceStable(levels, func(i, j int) bool {
-		a := money.MustFromString(levels[i][0])
-		b := money.MustFromString(levels[j][0])
-		if ascending {
-			return a.LessThan(b)
-		}
-		return a.GreaterThan(b)
-	})
 }

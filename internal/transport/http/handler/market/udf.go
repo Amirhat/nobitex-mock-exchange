@@ -95,21 +95,21 @@ func (h *Handler) udfSymbols(c fiber.Ctx) error {
 	}
 	ticker := m.Ticker()
 	return c.JSON(fiber.Map{
-		"name":                  ticker,
-		"ticker":                ticker,
-		"description":           ticker,
-		"type":                  "crypto-currency",
-		"exchange":              "Nobitex",
-		"listed_exchange":       "Nobitex",
-		"timezone":              "Asia/Tehran",
-		"session":               "24x7",
-		"minmov":                1,
-		"pricescale":            100,
-		"has_intraday":          true,
-		"has_daily":             true,
+		"name":                   ticker,
+		"ticker":                 ticker,
+		"description":            ticker,
+		"type":                   "crypto-currency",
+		"exchange":               "Nobitex",
+		"listed_exchange":        "Nobitex",
+		"timezone":               "Asia/Tehran",
+		"session":                "24x7",
+		"minmov":                 1,
+		"pricescale":             100,
+		"has_intraday":           true,
+		"has_daily":              true,
 		"has_weekly_and_monthly": false,
-		"currency_code":         strings.ToUpper(m.Quote),
-		"supported_resolutions": []string{"1", "5", "15", "30", "60", "180", "240", "360", "720", "1D", "2D", "3D"},
+		"currency_code":          strings.ToUpper(m.Quote),
+		"supported_resolutions":  []string{"1", "5", "15", "30", "60", "180", "240", "360", "720", "1D", "2D", "3D"},
 	})
 }
 

@@ -81,13 +81,14 @@ func main() {
 		logger.Error("failed to start market feed", zap.Error(err))
 	}
 
-	// Trading engine + resting-order sweeper.
+	// Trading engine + resting-order sweeper. The returned channel closes once
+	// the sweeper has fully stopped; main waits on it before the store closes.
 	tradingSvc := trading.New(repoStore, mdStore, cfg, logger)
-	tradingSvc.StartSweeper(ctx)
+	sweeperDone := tradingSvc.StartSweeper(ctx)
 
-	// Best-effort Centrifugo-style WebSocket (separate port).
+	// Best-effort Centrifugo-style WebSocket (separate port, same bind host).
 	if cfg.WS.Enabled {
-		ws.New(mdStore, cfg.WS.Addr(), logger).Start(ctx)
+		ws.New(mdStore, cfg.WS.Addr(cfg.Server.Host), logger).Start(ctx)
 	}
 
 	// HTTP server + routes.
@@ -101,13 +102,15 @@ func main() {
 	users.New(repoStore).Register(srv.App, authMw)
 	orders.New(tradingSvc).Register(srv.App, authMw)
 
-	// WebSocket auth token (authenticated), consumed before opening a WS channel.
+	// WebSocket auth token (authenticated), consumed before opening a WS
+	// channel. Envelope includes status:"ok" — routexec's (currently disabled)
+	// ws-token fetcher requires it.
 	srv.App.Get("/auth/ws/token/", authMw, func(c fiber.Ctx) error {
 		token, err := auth.GenerateToken()
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"status": "failed", "code": "InternalError"})
 		}
-		return c.JSON(fiber.Map{"token": token})
+		return c.JSON(fiber.Map{"status": "ok", "token": token})
 	})
 
 	srv.RegisterNotFound()
@@ -126,6 +129,15 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", zap.Error(err))
+	}
+
+	// Wait for any in-flight sweeper pass to finish before the deferred
+	// broker/cache/store closes run — a settlement must never lose its second
+	// leg to a closing store.
+	select {
+	case <-sweeperDone:
+	case <-time.After(20 * time.Second):
+		logger.Error("sweeper did not stop in time")
 	}
 	logger.Info("stopped")
 }

@@ -76,7 +76,7 @@ func (h *Handler) list(c fiber.Ctx) error {
 			"apiKey":      k.PublicKey,
 			"label":       k.Label,
 			"permissions": k.Permissions,
-			"createdAt":   k.CreatedAt.Format("2006-01-02T15:04:05.999999-07:00"),
+			"createdAt":   k.CreatedAt.UTC().Format("2006-01-02T15:04:05.999999-07:00"),
 		})
 	}
 	return response.OK(c, fiber.Map{"apiKeys": out})

@@ -81,5 +81,5 @@ func (b *natsBroker) Close() {
 type noop struct{}
 
 func (noop) Subscribe(string, func([]byte)) error { return nil }
-func (noop) Connected() bool                       { return false }
-func (noop) Close()                                {}
+func (noop) Connected() bool                      { return false }
+func (noop) Close()                               {}

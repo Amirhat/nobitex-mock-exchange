@@ -27,6 +27,9 @@ services:
       - "9110:9110" # REST
       - "9111:9111" # WebSocket
     environment:
+      # The default bind is 127.0.0.1 (unauthenticated /internal/*); inside a
+      # container we must listen on all interfaces for the port mapping.
+      NOBITEX_SERVER_HOST: "0.0.0.0"
       NOBITEX_DATABASE_ENABLED: "false"
       NOBITEX_CACHE_ADDR: "dragonfly:6379"
       NOBITEX_NATS_URL: "nats://nats:4222"

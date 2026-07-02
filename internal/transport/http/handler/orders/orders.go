@@ -3,6 +3,7 @@
 package orders
 
 import (
+	"errors"
 	"strings"
 
 	"nobitex-exchange/internal/domain/entities"
@@ -87,8 +88,11 @@ func (h *Handler) status(c fiber.Ctx) error {
 		return response.BadRequest(c, "ParseError", err.Error())
 	}
 	o, err := h.svc.GetOrder(c.Context(), middleware.UserID(c), req.ID)
-	if err != nil {
+	if errors.Is(err, repos.ErrNotFound) {
 		return response.NotFound(c, "OrderNotFound", "order not found")
+	}
+	if err != nil {
+		return response.Fail(c, fiber.StatusInternalServerError, "InternalError", err.Error())
 	}
 	return response.OK(c, fiber.Map{"order": orderJSON(o)})
 }
@@ -141,8 +145,8 @@ func (h *Handler) updateStatus(c fiber.Ctx) error {
 		if perr != nil {
 			return response.Fail(c, perr.HTTP, perr.Code, perr.Message)
 		}
-		// routexec only checks status == "ok".
-		return response.OK(c, nil)
+		// Real Nobitex includes updatedStatus; routexec only checks status.
+		return response.OK(c, fiber.Map{"updatedStatus": "Canceled"})
 	default:
 		return response.BadRequest(c, "InvalidOrderStatus", "unsupported status "+req.Status)
 	}

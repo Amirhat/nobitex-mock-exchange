@@ -1,6 +1,8 @@
 package marketdata
 
 import (
+	"sort"
+
 	"nobitex-exchange/internal/domain/money"
 )
 
@@ -76,7 +78,9 @@ func (s *Store) Candles(marketKey string, resSec, fromSec, toSec int64, rial boo
 	if len(order) == 0 {
 		return nil
 	}
-	// order is chronological because trades are stored oldest..newest.
+	// Trades usually arrive chronologically, but an out-of-order print would
+	// otherwise yield a non-monotonic time axis (TradingView rejects that).
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
 	out := make([]Candle, 0, len(order))
 	for _, b := range order {
 		a := buckets[b]

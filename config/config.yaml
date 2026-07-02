@@ -9,7 +9,10 @@
 # to an in-memory implementation, so it always boots (see README "Infra posture").
 
 server:
-  host: "0.0.0.0"
+  # 127.0.0.1 by default: /internal/* is unauthenticated, so binding all
+  # interfaces would expose user-creation/topup to the LAN. Docker/compose
+  # override with NOBITEX_SERVER_HOST=0.0.0.0.
+  host: "127.0.0.1"
   port: 9110
   read_timeout: 15s
   write_timeout: 15s
@@ -50,12 +53,16 @@ fees:
   taker: "0.0025"
 
 market:
-  # When there is no live orderbook (NATS down / no snapshot yet), market and
-  # crossable-limit orders self-fill after this delay at the request/last price,
-  # preserving the laptop-friendly behaviour of the original stub.
+  # When there is no live orderbook (NATS down / no snapshot yet), market
+  # orders self-fill after this delay at the last trade price, preserving the
+  # laptop-friendly behaviour of the original stub.
   fallback_fill_delay: 200ms
-  # How often resting orders are re-evaluated against the live book.
+  # How often resting orders are re-evaluated against the live book (also the
+  # cadence at which fallback fills are performed).
   match_interval: 250ms
+  # Placeholder price used for fallback fills when NO market data exists at all
+  # (no book, no last trade). "0" disables fallback: such orders are canceled.
+  fallback_price: "50000000000"
 
 auth:
   # Max allowed clock skew (seconds) for the Ed25519 Nobitex-Timestamp header.

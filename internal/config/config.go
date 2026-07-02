@@ -27,14 +27,15 @@ type Config struct {
 	WS       WSConfig       `mapstructure:"ws"`
 }
 
-// WSConfig configures the Centrifugo-style WebSocket server (separate port).
+// WSConfig configures the Centrifugo-style WebSocket server (separate port,
+// same bind host as the HTTP server).
 type WSConfig struct {
 	Enabled bool `mapstructure:"enabled"`
 	Port    int  `mapstructure:"port"`
 }
 
-// Addr returns the WebSocket listen address.
-func (w WSConfig) Addr() string { return fmt.Sprintf(":%d", w.Port) }
+// Addr returns the WebSocket listen address on the given host.
+func (w WSConfig) Addr(host string) string { return fmt.Sprintf("%s:%d", host, w.Port) }
 
 type ServerConfig struct {
 	Host         string        `mapstructure:"host"`
@@ -65,21 +66,22 @@ type DatabaseConfig struct {
 	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
 }
 
+// dsnParams are shared connection options. The read/write/dial timeouts bound
+// every DB round trip so a stalled TiDB connection cannot wedge callers that
+// hold the trading mutex.
+const dsnParams = "charset=utf8mb4&multiStatements=true&parseTime=true&loc=UTC&timeout=5s&readTimeout=10s&writeTimeout=10s"
+
 // DSN builds a go-sql-driver/mysql DSN matching the house pattern
 // (market-data-collector/internal/repos/tidb/helper.go).
 func (d DatabaseConfig) DSN() string {
-	return fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&tls=%t&multiStatements=true&parseTime=true&loc=UTC",
-		d.User, d.Password, d.Host, d.Port, d.Name, d.TLS,
-	)
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?tls=%t&%s",
+		d.User, d.Password, d.Host, d.Port, d.Name, d.TLS, dsnParams)
 }
 
 // DSNNoDatabase is the DSN without a schema selected, used to CREATE DATABASE.
 func (d DatabaseConfig) DSNNoDatabase() string {
-	return fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/?charset=utf8mb4&tls=%t&multiStatements=true&parseTime=true&loc=UTC",
-		d.User, d.Password, d.Host, d.Port, d.TLS,
-	)
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/?tls=%t&%s",
+		d.User, d.Password, d.Host, d.Port, d.TLS, dsnParams)
 }
 
 type CacheConfig struct {
@@ -117,6 +119,20 @@ func parseRate(s string) decimal.Decimal {
 type MarketConfig struct {
 	FallbackFillDelay time.Duration `mapstructure:"fallback_fill_delay"`
 	MatchInterval     time.Duration `mapstructure:"match_interval"`
+	// FallbackPrice (rials/quote units) is the placeholder used to fill market
+	// orders when there is NO market data at all (no book, no last trade).
+	// Setting it to "0" disables fallback fills: such orders are canceled.
+	FallbackPrice string `mapstructure:"fallback_price"`
+}
+
+// FallbackPriceDecimal parses FallbackPrice; malformed or negative → zero
+// (which disables fallback fills).
+func (m MarketConfig) FallbackPriceDecimal() decimal.Decimal {
+	d, err := decimal.NewFromString(strings.TrimSpace(m.FallbackPrice))
+	if err != nil || d.IsNegative() {
+		return decimal.Zero
+	}
+	return d
 }
 
 type AuthConfig struct {
@@ -170,7 +186,10 @@ func (c *Config) validate() error {
 }
 
 func setDefaults(v *viper.Viper) {
-	v.SetDefault("server.host", "0.0.0.0")
+	// 127.0.0.1 by default: /internal/* is unauthenticated, so exposing the
+	// mock on all interfaces hands out user creation/topups to the LAN. Docker
+	// overrides with NOBITEX_SERVER_HOST=0.0.0.0.
+	v.SetDefault("server.host", "127.0.0.1")
 	v.SetDefault("server.port", 9110)
 	v.SetDefault("server.read_timeout", "15s")
 	v.SetDefault("server.write_timeout", "15s")
@@ -205,6 +224,9 @@ func setDefaults(v *viper.Viper) {
 
 	v.SetDefault("market.fallback_fill_delay", "200ms")
 	v.SetDefault("market.match_interval", "250ms")
+	// Placeholder price for fallback fills with zero market data (matches the
+	// old stub's hardcoded BTC-IRT-ish placeholder). "0" disables fallback.
+	v.SetDefault("market.fallback_price", "50000000000")
 
 	v.SetDefault("auth.timestamp_tolerance_seconds", 0)
 

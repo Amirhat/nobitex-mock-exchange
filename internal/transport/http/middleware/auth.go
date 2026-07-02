@@ -24,10 +24,13 @@ func Auth(store repos.Store, authCfg config.AuthConfig) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ctx := c.Context()
 
-		// --- Token auth ---
+		// --- Token auth (DRF matches the "Token" keyword case-insensitively) ---
 		if h := c.Get(fiber.HeaderAuthorization); h != "" {
-			if token, ok := strings.CutPrefix(h, "Token "); ok {
-				token = strings.TrimSpace(token)
+			if len(h) > 6 && strings.EqualFold(h[:6], "token ") {
+				token := strings.TrimSpace(h[6:])
+				if token == "" {
+					return response.Unauthorized(c)
+				}
 				uid, err := store.Tokens().GetUserID(ctx, token)
 				if err != nil {
 					return response.Unauthorized(c)
