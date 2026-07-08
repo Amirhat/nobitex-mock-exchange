@@ -1,0 +1,9 @@
+.git/
+config/
+deployments/
+docs/
+test/
+.env
+.gitignore
+Makefile
+README.md

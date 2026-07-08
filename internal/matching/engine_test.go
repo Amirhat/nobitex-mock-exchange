@@ -13,9 +13,11 @@ import (
 
 func seed() (*marketdata.Store, symbols.Market) {
 	s := marketdata.New()
+	// Wire prices are Toman; the store converts to rials (x10): asks
+	// 103300000000/103400000000 rls, bids 103000000000/102900000000 rls.
 	s.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"103300000000", "0.5"}, {"103400000000", "1.0"}}, // asks
-		[][2]string{{"103000000000", "0.4"}, {"102900000000", "0.6"}}, // bids
+		[][2]string{{"10330000000", "0.5"}, {"10340000000", "1.0"}}, // asks
+		[][2]string{{"10300000000", "0.4"}, {"10290000000", "0.6"}}, // bids
 		time.Now().UnixNano())
 	m, _ := symbols.FromCurrencies("btc", "rls")
 	return s, m

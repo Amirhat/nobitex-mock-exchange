@@ -32,8 +32,10 @@ func (h *harness) raw(t *testing.T, method, target string, headers map[string]st
 func TestE2E_PublicMarketEndpoints(t *testing.T) {
 	h := build(t)
 	now := time.Now()
-	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"103300000000", "0.5"}}, [][2]string{{"103000000000", "0.4"}}, now.UnixNano())
-	h.md.ApplyTrade("BTC-IRT", "buy", "103100000000", "0.01", now.UnixNano())
+	// Wire prices are Toman; the store converts to rials (x10): ask
+	// 103300000000 rls, bid 103000000000 rls, last trade 103100000000 rls.
+	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"10330000000", "0.5"}}, [][2]string{{"10300000000", "0.4"}}, now.UnixNano())
+	h.md.ApplyTrade("BTC-IRT", "buy", "10310000000", "0.01", now.UnixNano())
 
 	// /market/stats — single, all-markets, invalid src, invalid dst, unsupported
 	if st, r := h.req(t, "GET", "/market/stats?srcCurrency=btc&dstCurrency=rls", "", nil); st != 200 || r["stats"] == nil {

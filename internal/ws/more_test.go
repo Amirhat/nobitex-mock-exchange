@@ -15,7 +15,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// TestMain shortens the timing knobs so keepalive/push paths run in-test.
 func TestMain(m *testing.M) {
 	pingInterval = 30 * time.Millisecond
 	pushInterval = 15 * time.Millisecond

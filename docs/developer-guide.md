@@ -47,12 +47,28 @@ The schema database (`nobitex_exchange`) is created and goose-migrated
 automatically on first boot. With the collector running, public endpoints
 serve real Nobitex data and orders match against the live book.
 
-### Mode C: bundled docker compose (NATS + Dragonfly, in-memory store)
+### Mode C: bundled docker compose (full stack: TiDB + NATS + Dragonfly + the mock)
 ```bash
-make compose-up    # deployments/docker/docker-compose.yml
+cp .env.template .env    # fill in the four credentials, then:
+make compose-up          # deployments/docker/docker-compose.yml
 ```
-TiDB is deliberately omitted there (a PD+TiKV+TiDB cluster is heavy) — use
-Mode B when you need real persistence.
+The compose file runs a real persistence stack: single-node **TiDB** in
+`unistore` mode (no separate PD+TiKV cluster — one container, own volume),
+**NATS** (JetStream + username/password auth + monitoring on `:8222`, persisted
+to a volume), **Dragonfly**, and the mock, all on a private `nme-network`
+bridge. Credentials come from `.env`, which the `Makefile` auto-includes and
+exports; the four keys are:
+
+```
+NOBITEX_DATABASE_USERNAME=<string>
+NOBITEX_DATABASE_PASSWORD=<string>
+NOBITEX_NATS_USERNAME=<string>
+NOBITEX_NATS_PASSWORD=<string>
+```
+
+There's no market-data-collector in this compose, so public data stays empty
+until you feed NATS by hand (§5); trading still works via the fallback path. Use
+Mode B when you also want a real Nobitex market feed.
 
 ## 3. Ports & endpoints at a glance
 
@@ -111,7 +127,9 @@ streams push. This is exactly what market-data-collector publishes.
 `config/config.yaml`, every key overridable via env: prefix `NOBITEX_`,
 nesting with `_` (e.g. `NOBITEX_DATABASE_HOST`, `NOBITEX_FEES_TAKER`).
 The binary also accepts `--config /path/to/config.yaml` and the `CONFIG_PATH`
-env var (how `svc.sh` launches it).
+env var (how `svc.sh` launches it). A local `.env` (copy `.env.template`) is
+auto-loaded and exported by the `Makefile`, so its vars reach `make run`/`make
+compose-up` without extra wiring.
 
 Keys you'll actually touch:
 
@@ -122,6 +140,7 @@ Keys you'll actually touch:
 | `database.enabled` + `database.*` | on, `127.0.0.1:4000` | TiDB; unreachable → in-memory fallback |
 | `cache.enabled` + `cache.addr` | on, `127.0.0.1:6379` | Dragonfly; fallback → in-memory |
 | `nats.enabled` + `nats.url` | on, `nats://127.0.0.1:4222` | market feed; fallback → no feed |
+| `nats.username` / `nats.password` | `""` / `""` | optional NATS auth; must be set together (both empty = no auth), else boot fails validation |
 | `fees.taker` / `fees.maker` | `0.0025` | fee fraction, charged on the received asset |
 | `market.fallback_fill_delay` | `200ms` | age before a liquidity-less market order fallback-fills |
 | `market.match_interval` | `250ms` | sweeper cadence (resting fills, stop triggers, fallbacks) |

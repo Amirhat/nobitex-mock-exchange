@@ -30,6 +30,7 @@ type natsBroker struct {
 func Connect(cfg config.NATSConfig, logger *zap.Logger) (Broker, error) {
 	nc, err := nats.Connect(cfg.URL,
 		nats.Name("nobitex-exchange"),
+		nats.UserInfo(cfg.Username, cfg.Password),
 		nats.Timeout(3*time.Second),
 		nats.ReconnectWait(2*time.Second),
 		nats.MaxReconnects(-1),

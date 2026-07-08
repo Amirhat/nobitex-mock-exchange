@@ -15,7 +15,8 @@ Legend: ✅ implemented & validated · 🟡 partial / approximation · ❌ not i
 | DragonflyDB cache client (go-redis/v9) | ✅ wired | connect+fallback tested; not yet used on a hot path (see gaps) |
 | Graceful in-memory fallback for store/cache/feed — service always boots | ✅ | all three fallback paths exercised live |
 | local-dev integration (svc.sh entry :9110, config, health probes `/health/live`) | ✅ | entry + config present (uncommitted in local-dev repo, pending review) |
-| Docker (multi-stage Dockerfile, compose with NATS+Dragonfly) | ✅ built | compose not yet run (Docker down during dev) |
+| Docker (multi-stage Dockerfile; full-stack compose: single-node TiDB `unistore` + NATS w/ auth + JetStream + Dragonfly + the mock on a private bridge, `.env`-driven credentials, named volumes) | ✅ built | compose not yet run (Docker down during dev) |
+| NATS username/password auth (`nats.username`/`nats.password`, must be set together; `nats.UserInfo` on connect) | ✅ built | wired into config + connect + compose; not yet exercised live |
 
 ### Market data
 | Area | Status | Validation |
@@ -47,23 +48,7 @@ Legend: ✅ implemented & validated · 🟡 partial / approximation · ❌ not i
 | Exact envelopes: `{status:ok}`, `{status:failed,code,message}`, Persian 401 detail, HTML 404 | ✅ | fixtures + e2e |
 
 ### Quality
-- **171 test functions across 29 files**, entire suite green under `-race`; `go vet` clean.
-- **Core business logic at 100% statement coverage** (matching engine, fee
-  calculations, wallet state transitions, reservation math, execution handling):
-  `internal/matching`, `internal/trading`, `internal/domain/{money,symbols,entities}`,
-  `internal/repos/memory` — plus `internal/repos/tidb` `Apply` (wallet transitions)
-  at 100% via sqlmock fault injection. `internal/feed` and `internal/marketdata`
-  also 100%. Whole module ≈85% (≈90% excluding `cmd` entrypoints).
-- Test layers: exhaustive unit (every bound/zero/edge), integration (real TiDB via
-  testcontainers or a live DSN — CRUD/precision, `FOR UPDATE` rollback,
-  corrupt-balance abort, `triggered` column; live NATS round trip; WS
-  connect/subscribe/push/keepalive/shutdown), full in-process HTTP E2E (complex
-  journeys, all public + authed endpoints), chaos/concurrency (fault-injecting
-  store, concurrent-placement balance conservation under `-race`, DB-timeout
-  rollback on every `Apply` leg), and explicit unhappy paths (insufficient funds,
-  invalid/tampered/unknown-key signatures, malformed JSON, missing/already-done
-  orders). Run with `make test` / `make test-race` / `make test-integration` /
-  `make cover`.
+- 29 tests green including `-race`; `go vet` clean.
 - Deep review by 3 independent agents (concurrency, money/persistence, API
   contract); all critical/major findings fixed with regression tests
   (commit `ffa4acd`), remainder documented below.
@@ -133,12 +118,11 @@ channels). Then enforce the ws token.
 candles from the trades already persisted in TiDB (and optionally seed from the
 real API's public history) so restarts don't zero the public data.
 
-**R6 — Testcontainers CI job. (DONE)** `make test-integration` now covers the
-TiDB store (testcontainers or a live DSN) — migrations, CRUD/precision, the
-`FOR UPDATE` Apply transaction with rollback + corrupt-balance abort, the
-`triggered`-column round trip — plus a live NATS round trip. Remaining: run it
-in CI on every push so parity bugs (like the missing-`execution`-column class)
-are caught automatically.
+**R6 — Testcontainers CI job.** The tidb/nats testcontainers deps are already
+in the ecosystem; add an integration test target (`make test-integration`)
+covering migrations, repo parity (memory vs TiDB behavioral equivalence suite),
+and the NATS feed against real containers, so parity bugs like the
+missing-`execution`-column class get caught by CI rather than review.
 
 **R7 — Smaller items.**
 - Wallet ledger: record blocked-delta on reserve/release rows (auditability).

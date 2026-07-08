@@ -44,6 +44,8 @@ cache:               # DragonflyDB (Redis compatible)
 nats:
   enabled: true
   url: "nats://127.0.0.1:4222"
+  username: ""
+  password: ""
   orderbook_subject: "market.orderbook.nobitex_spot"
   trade_subject: "market.trade.nobitex_spot"
 

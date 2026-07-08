@@ -1,25 +1,57 @@
-# Standalone compose for nobitex-exchange: NATS + Dragonfly + the mock.
-#
-# TiDB is intentionally omitted (a full PD+TiKV+TiDB cluster is heavy); the mock
-# runs against its in-memory store here (NOBITEX_DATABASE_ENABLED=false). To use
-# real TiDB, run the cluster from ../../../local-dev and point
-# NOBITEX_DATABASE_* at it (see README "Running with TiDB").
-
 services:
+
+  tidb:
+    image: pingcap/tidb:v8.5.5
+    container_name: nme-tidb
+    ports:
+      - 4000:4000    # MySQL protocol
+      - 10080:10080  # Status port
+    restart: unless-stopped
+    command:
+      - --store=unistore
+      - --path=/data/tidb
+    volumes:
+      - nme_tidb_data:/data/tidb
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:10080/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nme-network
+
   nats:
+    container_name: nme-nats
     image: nats:2.12-alpine
-    command: ["-js", "-a", "0.0.0.0"]
+    command: 
+      - "-js"
+      - "--user"
+      - "${NOBITEX_NATS_USERNAME}"
+      - "--pass"
+      - "${NOBITEX_NATS_PASSWORD}"
+      - "-m"
+      - "8222"
+      - "-sd"
+      - "/data/nats"
+    volumes:
+      - nme_nats_data:/data/nats
     ports:
       - "4222:4222"
+    networks:
+      - nme-network
 
   dragonfly:
+    container_name: nme-dragonfly
     image: docker.dragonflydb.io/dragonflydb/dragonfly:v1.38.1
     ulimits:
       memlock: -1
     ports:
       - "6379:6379"
+    networks:
+      - nme-network
 
   nobitex-exchange:
+    container_name: nme-nobitex-exchange
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile
@@ -30,9 +62,26 @@ services:
       # The default bind is 127.0.0.1 (unauthenticated /internal/*); inside a
       # container we must listen on all interfaces for the port mapping.
       NOBITEX_SERVER_HOST: "0.0.0.0"
-      NOBITEX_DATABASE_ENABLED: "false"
-      NOBITEX_CACHE_ADDR: "dragonfly:6379"
-      NOBITEX_NATS_URL: "nats://nats:4222"
+      NOBITEX_DATABASE_HOST: "nme-tidb"
+      NOBITEX_DATABASE_USER: "${NOBITEX_DATABASE_USER}"
+      NOBITEX_DATABASE_PASSWORD: "${NOBITEX_DATABASE_PASSWORD}"
+      NOBITEX_CACHE_ADDR: "nme-dragonfly:6379"
+      NOBITEX_NATS_URL: "nats://nme-nats:4222"
+      NOBITEX_NATS_USERNAME: "${NOBITEX_NATS_USERNAME}"
+      NOBITEX_NATS_PASSWORD: "${NOBITEX_NATS_PASSWORD}"
+    volumes:
+      - ./config/config.yaml:/app/config/config.yaml
     depends_on:
+      - tidb
       - nats
       - dragonfly
+    networks:
+      - nme-network
+
+volumes:
+  nme_tidb_data:
+  nme_nats_data:
+
+networks:
+  nme-network:
+    driver: bridge

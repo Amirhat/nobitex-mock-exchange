@@ -37,9 +37,11 @@ func TestMatch_NoBook(t *testing.T) {
 
 func TestMatch_BuyWalksAsks_SellWalksBids(t *testing.T) {
 	s := marketdata.New()
+	// Wire prices are Toman; the store converts to rials (x10): asks 100/110,
+	// bids 95/90.
 	s.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"100", "0.5"}, {"110", "1"}},
-		[][2]string{{"95", "0.4"}, {"90", "1"}},
+		[][2]string{{"10", "0.5"}, {"11", "1"}},
+		[][2]string{{"9.5", "0.4"}, {"9", "1"}},
 		time.Now().UnixNano())
 	e := New(s)
 	if _, ok := e.Book(mkt()); !ok {
@@ -59,9 +61,11 @@ func TestMatch_BuyWalksAsks_SellWalksBids(t *testing.T) {
 
 func TestMatch_LimitCrossingBreaks(t *testing.T) {
 	s := marketdata.New()
+	// Wire prices are Toman; the store converts to rials (x10): asks 100/110,
+	// bids 95/90.
 	s.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"100", "1"}, {"110", "1"}},
-		[][2]string{{"95", "1"}, {"90", "1"}},
+		[][2]string{{"10", "1"}, {"11", "1"}},
+		[][2]string{{"9.5", "1"}, {"9", "1"}},
 		time.Now().UnixNano())
 	e := New(s)
 	// limit buy @105: takes 100 level, breaks at 110 (>105)

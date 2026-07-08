@@ -84,7 +84,7 @@ func TestMaybeTriggerStop_LastPriceNotPositive(t *testing.T) {
 func TestMaybeTriggerStop_NotTriggeredYet(t *testing.T) {
 	svc, _, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
-	md.ApplyTrade("BTC-IRT", "buy", "50", "1", time.Now().UnixNano()) // last 50 < stop 100
+	md.ApplyTrade("BTC-IRT", "buy", "5", "1", time.Now().UnixNano()) // last 50 rls (Toman wire x10) < stop 100
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_market", "100", ""))
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
@@ -96,7 +96,7 @@ func TestMaybeTriggerStop_NotTriggeredYet(t *testing.T) {
 func TestMaybeTriggerStop_SellTriggersBelow(t *testing.T) {
 	svc, _, mem, md := setupFault(t)
 	seed(t, mem, "btc", "1")
-	md.ApplyTrade("BTC-IRT", "sell", "90", "1", time.Now().UnixNano()) // last 90 <= stop 100
+	md.ApplyTrade("BTC-IRT", "sell", "9", "1", time.Now().UnixNano()) // last 90 rls (Toman wire x10) <= stop 100
 	o, _ := svc.PlaceOrder(bg(), PlaceRequest{UserID: userID, Type: "sell", Execution: "stop_market",
 		SrcCurrency: "btc", DstCurrency: "rls", Amount: "0.001", StopPrice: "100"})
 	svc.sweep()
@@ -110,7 +110,7 @@ func TestStopMarketTrigger_ReleaseErrorKeepsUntriggered(t *testing.T) {
 	svc, fs, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_market", "100", ""))
-	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano())
+	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // 150 rls stored (Toman wire x10)
 	fs.applyTypeFilter = entities.TxnRelease
 	fs.failNext("wallet.apply", 1)
 	svc.sweep()
@@ -127,7 +127,7 @@ func TestStopMarketTrigger_UpdateErrorCancels(t *testing.T) {
 	svc, fs, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_market", "100", ""))
-	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano())
+	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // 150 rls stored (Toman wire x10)
 	fs.failNext("order.update", 1) // trigger-persist update fails -> cancel path
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
@@ -140,7 +140,7 @@ func TestStopMarketTrigger_FillsAgainstBook(t *testing.T) {
 	svc, _, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_market", "100000000000", ""))
-	md.ApplyTrade("BTC-IRT", "buy", "103300000000", "1", time.Now().UnixNano()) // >= stop, book has asks
+	md.ApplyTrade("BTC-IRT", "buy", "10330000000", "1", time.Now().UnixNano()) // 103300000000 rls (Toman wire x10) >= stop, book has asks
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
 	if got.Status != entities.StatusDone || got.Execution != entities.ExecutionStopMarket || !got.Triggered {
@@ -151,7 +151,7 @@ func TestStopMarketTrigger_FillsAgainstBook(t *testing.T) {
 func TestStopMarketTrigger_FallbackWhenBookEmpty(t *testing.T) {
 	mem := memory.New()
 	md := marketdata.New()
-	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano()) // last price, but empty book
+	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // last price 150 rls (Toman wire x10), but empty book
 	cfg := &config.Config{Fees: config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
 		Market: config.MarketConfig{FallbackFillDelay: time.Millisecond, FallbackPrice: "100"}}
 	svc := New(mem, md, cfg, zap.NewNop())
@@ -169,7 +169,7 @@ func TestStopLimitTrigger_UpdateErrorReturns(t *testing.T) {
 	svc, fs, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_limit", "100", "103300000000"))
-	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano())
+	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // 150 rls stored (Toman wire x10)
 	fs.failNext("order.update", 1)
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
@@ -182,7 +182,7 @@ func TestStopLimitTrigger_FillsAsLimit(t *testing.T) {
 	svc, _, mem, md := setupFault(t)
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_limit", "100000000000", "103300000000"))
-	md.ApplyTrade("BTC-IRT", "buy", "103300000000", "1", time.Now().UnixNano())
+	md.ApplyTrade("BTC-IRT", "buy", "10330000000", "1", time.Now().UnixNano()) // 103300000000 rls (Toman wire x10)
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
 	if got.Status != entities.StatusDone || got.Execution != entities.ExecutionStopLimit || !got.Triggered {
@@ -219,8 +219,8 @@ func TestStartSweeper_TickFillsRestingLimit(t *testing.T) {
 	ctx, cancel := context.WithCancel(bg())
 	defer cancel()
 	svc.StartSweeper(ctx)
-	// Move a crossing book in; a tick should fill it.
-	md.ApplyOrderbook("BTC-IRT", [][2]string{{"90", "1"}}, nil, time.Now().UnixNano())
+	// Move a crossing book in (ask 90 rls, Toman wire x10); a tick should fill it.
+	md.ApplyOrderbook("BTC-IRT", [][2]string{{"9", "1"}}, nil, time.Now().UnixNano())
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		got, _ := svc.store.Orders().Get(bg(), o.ID)

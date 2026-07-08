@@ -3,8 +3,9 @@
 // feed (real Nobitex data republished by market-data-collector) and keyed by
 // canonical market (symbols.Market.Dash(), e.g. "BTC-IRT").
 //
-// All prices are in the canonical RIALS form (10x Toman) exactly as they arrive
-// on the wire; OHLCV rendering divides by 10 to Toman elsewhere.
+// All prices are stored in the canonical RIALS form (10x Toman). NATS delivers
+// IRT-quoted prices in Toman, so ingestion multiplies them by 10; OHLCV
+// rendering divides by 10 back to Toman elsewhere.
 package marketdata
 
 import (
@@ -86,29 +87,36 @@ func (s *Store) state(key string) *symbolState {
 	return st
 }
 
+// marketFor normalises any symbol form to its canonical Market. ok is false if
+// the symbol is not a recognised market.
+func marketFor(symbol string) (symbols.Market, bool) {
+	if m, ok := symbols.FromDash(symbol); ok {
+		return m, true
+	}
+	return symbols.FromTicker(symbol)
+}
+
 // key normalises any symbol form to the canonical dash key. Returns "" if the
 // symbol is not a recognised market.
 func key(symbol string) string {
-	if m, ok := symbols.FromDash(symbol); ok {
-		return m.Dash()
-	}
-	if m, ok := symbols.FromTicker(symbol); ok {
+	if m, ok := marketFor(symbol); ok {
 		return m.Dash()
 	}
 	return ""
 }
 
-// ApplyOrderbook replaces the book for a symbol from a feed snapshot.
+// ApplyOrderbook replaces the book for a symbol from a feed snapshot. IRT
+// prices arrive in Toman and are converted to canonical rials.
 func (s *Store) ApplyOrderbook(symbol string, asks, bids [][2]string, tsNs int64) {
-	k := key(symbol)
-	if k == "" {
+	m, ok := marketFor(symbol)
+	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.state(k)
-	st.book.Asks = toLevels(asks)
-	st.book.Bids = toLevels(bids)
+	st := s.state(m.Dash())
+	st.book.Asks = toLevels(asks, m.IsRial())
+	st.book.Bids = toLevels(bids, m.IsRial())
 	st.book.LastUpdate = tsNs / 1e6
 	st.book.Healthy = true
 }
@@ -126,21 +134,26 @@ func (s *Store) ApplyHealth(symbol string, healthy bool, tsNs int64) {
 	st.book.LastUpdate = tsNs / 1e6
 }
 
-// ApplyTrade records a public trade and rolls day stats.
+// ApplyTrade records a public trade and rolls day stats. IRT prices arrive in
+// Toman and are converted to canonical rials.
 func (s *Store) ApplyTrade(symbol, side, price, volume string, tsNs int64) {
-	k := key(symbol)
-	if k == "" {
+	m, ok := marketFor(symbol)
+	if !ok {
 		return
 	}
 	p, err := money.FromString(price)
 	if err != nil {
 		return
 	}
+	if m.IsRial() {
+		p = money.TomanToRials(p)
+		price = money.String(p)
+	}
 	v := money.MustFromString(volume)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.state(k)
+	st := s.state(m.Dash())
 	ms := tsNs / 1e6
 	st.trades = append(st.trades, Trade{Time: ms, Price: price, Volume: volume, Type: side})
 	if len(st.trades) > maxTradesPerSymbol {
@@ -236,11 +249,11 @@ func (st *symbolState) stats() Stats {
 	if len(st.book.Bids) > 0 {
 		bestBuy = st.book.Bids[0][0]
 	}
-	// LastTradePrice is only ever set alongside a trade (hasTrade), so a single
-	// check suffices.
 	latest := "0"
 	if st.hasTrade {
 		latest = money.String(st.latest)
+	} else if st.book.LastTradePrice != "" {
+		latest = st.book.LastTradePrice
 	}
 	mark := latest
 	dayChange := "0"
@@ -264,12 +277,26 @@ func (st *symbolState) stats() Stats {
 	}
 }
 
-func toLevels(in [][2]string) []Level {
+func toLevels(in [][2]string, rial bool) []Level {
 	out := make([]Level, len(in))
 	for i, l := range in {
-		out[i] = Level{l[0], l[1]}
+		price := l[0]
+		if rial {
+			price = tomanToRialsWire(price)
+		}
+		out[i] = Level{price, l[1]}
 	}
 	return out
+}
+
+// tomanToRialsWire converts a wire Toman price string to rials, leaving
+// unparseable values untouched.
+func tomanToRialsWire(price string) string {
+	d, err := money.FromString(price)
+	if err != nil {
+		return price
+	}
+	return money.String(money.TomanToRials(d))
 }
 
 func cloneBook(b Book) Book {
