@@ -101,7 +101,11 @@ func main() {
 
 	// Market-data feed: CSV replay -> in-memory market store, through the same
 	// decode path the NATS feed uses. Subscriptions are registered first so the
-	// t=0 events of the first loop are delivered.
+	// t=0 events of the first loop are delivered. The broker deliberately does
+	// NOT use the signal context: like the NATS broker in cmd/server (closed by
+	// a defer, after the HTTP drain and sweeper wait), the feed must keep
+	// delivering through graceful shutdown so drained requests never see a
+	// frozen book.
 	mdStore := marketdata.New()
 	broker := replay.NewBroker(scenarios, cfg.NATS, logger)
 	defer broker.Close()
@@ -109,7 +113,7 @@ func main() {
 	if err := mdFeed.Start(); err != nil {
 		logger.Error("failed to start market feed", zap.Error(err))
 	}
-	broker.Start(ctx)
+	broker.Start(context.Background())
 
 	// Trading engine + resting-order sweeper. The returned channel closes once
 	// the sweeper has fully stopped; main waits on it before the store closes.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,7 +306,45 @@ func TestBroker_ParentContextCancelStopsReplay(t *testing.T) {
 	if got := len(tr.snapshot()); got != n {
 		t.Fatalf("events after ctx cancel: %d -> %d", n, got)
 	}
+	if b.Connected() {
+		t.Error("Connected must be false once ctx cancellation stops the replay goroutines")
+	}
 	b.Close() // still clean
+}
+
+// TestBroker_DispatchSerializedPerSubject pins the NATS delivery contract: one
+// async subscription's callback is never invoked concurrently with itself, so
+// replay must serialize per subject even with many scenario goroutines
+// publishing bursts to the same subject at once.
+func TestBroker_DispatchSerializedPerSubject(t *testing.T) {
+	dir := t.TempDir()
+	rows := hdr
+	for i := 0; i < 10; i++ {
+		rows += "0,trade,buy,100,1,,\n"
+	}
+	rows += "5,end,,,,,\n"
+	writeScenario(t, dir, "btc-irt.csv", rows)
+	writeScenario(t, dir, "eth-irt.csv", rows)
+	scs, err := LoadFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewBroker(scs, natsCfg, zap.NewNop())
+	var inFlight atomic.Int32
+	var violated atomic.Bool
+	_ = b.Subscribe("tr", func([]byte) {
+		if inFlight.Add(1) > 1 {
+			violated.Store(true)
+		}
+		time.Sleep(200 * time.Microsecond) // widen the overlap window
+		inFlight.Add(-1)
+	})
+	b.Start(context.Background())
+	time.Sleep(150 * time.Millisecond)
+	b.Close()
+	if violated.Load() {
+		t.Fatal("handler invoked concurrently for the same subject")
+	}
 }
 
 func TestBroker_SubscribeAfterStart(t *testing.T) {

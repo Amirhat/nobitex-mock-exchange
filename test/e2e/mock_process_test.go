@@ -84,10 +84,20 @@ func TestMockProcess(t *testing.T) {
 			defer func() { _ = cmd.Process.Kill() }()
 
 			base := fmt.Sprintf("http://127.0.0.1:%d", httpPort)
-			waitHTTPOK(t, base+"/health/live", 15*time.Second, out)
+			waitFor(t, base+"/health/live", 15*time.Second, out, func(resp *http.Response) bool {
+				return resp.StatusCode == 200
+			})
 
 			// The committed btc-irt.csv snapshot at t=0 must be served.
-			waitForServedBook(t, base+"/v3/orderbook/BTCIRT", 10*time.Second, out)
+			waitFor(t, base+"/v3/orderbook/BTCIRT", 10*time.Second, out, func(resp *http.Response) bool {
+				var body struct {
+					Status string      `json:"status"`
+					Asks   [][2]string `json:"asks"`
+					Bids   [][2]string `json:"bids"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&body)
+				return body.Status == "ok" && len(body.Asks) > 0 && len(body.Bids) > 0
+			})
 
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
@@ -109,40 +119,20 @@ func TestMockProcess(t *testing.T) {
 	}
 }
 
-func waitHTTPOK(t *testing.T, url string, timeout time.Duration, out *syncBuffer) {
+// waitFor polls url until ok(resp) is true or the timeout elapses.
+func waitFor(t *testing.T, url string, timeout time.Duration, out *syncBuffer, ok func(*http.Response) bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(url)
 		if err == nil {
+			good := ok(resp)
 			resp.Body.Close()
-			if resp.StatusCode == 200 {
+			if good {
 				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("%s never returned 200\n%s", url, out.String())
-}
-
-func waitForServedBook(t *testing.T, url string, timeout time.Duration, out *syncBuffer) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		resp, err := http.Get(url)
-		if err == nil {
-			var body struct {
-				Status string      `json:"status"`
-				Asks   [][2]string `json:"asks"`
-				Bids   [][2]string `json:"bids"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&body)
-			resp.Body.Close()
-			if body.Status == "ok" && len(body.Asks) > 0 && len(body.Bids) > 0 {
-				return
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("%s never served the CSV book\n%s", url, out.String())
+	t.Fatalf("%s never reached the expected state\n%s", url, out.String())
 }

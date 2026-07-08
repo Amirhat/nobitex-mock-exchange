@@ -6,8 +6,8 @@
 // CSV format — one file per market, filename in dash form ("btc-irt.csv"):
 //
 //		t_ms,event,side,price,amount,bids,asks
-//		0,book,,,,190000000000@0.5|189990000000@1.2,190010000000@0.4
-//		250,trade,buy,190005000000,0.013,,
+//		0,book,,,,19000000000@0.5|18999000000@1.2,19001000000@0.4
+//		250,trade,buy,19000500000,0.013,,
 //		1000,health,down,,,,
 //		30000,end,,,,,
 //
@@ -21,10 +21,17 @@
 //	  - end     optional, last row only: sets the loop duration so a scenario can
 //	    finish with silence. Without it the loop restarts at the last event.
 //
-// Lines starting with '#' and blank lines are ignored. Monetary values must be
-// plain non-exponent decimals; level amounts may be zero (degenerate books),
-// everything else must be positive. The whole folder is validated before the
-// server starts serving traffic.
+// UNITS (load-bearing): a scenario stands in for the collector's NATS wire, so
+// for *-irt markets every price is written in TOMAN — the exchange multiplies
+// by 10 and serves rials, exactly like the live feed (CSV 19003000000 → API
+// 190030000000). Copying rial values from the exchange API into a CSV makes
+// every price 10x off. Non-rial quotes (*-usdt) pass through verbatim.
+//
+// Lines whose FIRST character is '#' and blank lines are ignored (an indented
+// '#' is not a comment — encoding/csv matches the comment rune at column 0
+// only). Monetary values must be plain non-exponent decimals; level amounts
+// may be zero (degenerate books), everything else must be positive. The whole
+// folder is validated before the server starts serving traffic.
 package replay
 
 import (

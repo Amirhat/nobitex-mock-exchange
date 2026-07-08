@@ -92,7 +92,7 @@ point a consumer at whichever market matches the failure mode you're hunting.
 | `doge-irt.csv` | DOGE-IRT | **Silent gaps** — ~5s of nothing mid-loop, ~20.5s silent tail. Staleness detection, watchdogs, reconnect logic. Loop 34s. |
 | `xrp-irt.csv` | XRP-IRT | **Thin/empty/refilling book** — one-sided books, a fully empty book, a zero-amount level, deep refill; trades print while a side is missing. Best-bid/ask readers, VWAP walkers. Loop 36s. |
 | `sol-irt.csv` | SOL-IRT | **Degenerate spreads** — 20%-wide, crossed (bid > ask), and locked (bid = ask) books with prints inside/outside the spread. Spread/mid math, crossed-book guards. Loop 32s. |
-| `shib-irt.csv` | SHIB-IRT | **Precision boundaries** — 12-decimal prices, 18-decimal amounts, near-zero price (`0.000000001`), 15-digit quantities. Decimal parsing/rounding/display end to end. Loop 30s. |
+| `shib-irt.csv` | SHIB-IRT | **Precision boundaries** — 13-decimal wire prices (12 decimals as served), 18-decimal amounts, a near-zero print (wire `0.0000000001` → served `0.000000001` rials), 15-digit quantities. Decimal parsing/rounding/display end to end. Loop 30s. |
 | `ltc-irt.csv` | LTC-IRT | **Off-book prints + stale snapshots + health flap** — identical snapshots repeating, trades 33% above / 36% below the book, health `down` for 6s with no snapshots in between. Consistency checks, health handling. Loop 40s. |
 | `trx-irt.csv` | TRX-IRT | **Flash crash + V-recovery** — −30%/−50%/−80%/−99% steps within ~1.7s, bid side evaporating mid-crash, stepped recovery. Circuit breakers, valuation math. Loop 36s. |
 | `btc-usdt.csv` | BTC-USDT | **USDT-quoted baseline** — decimal prices on the non-rial path (no 10× rule; UDF candles are *not* divided by 10). Loop 48s. |

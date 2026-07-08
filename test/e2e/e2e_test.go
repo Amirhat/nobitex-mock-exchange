@@ -51,7 +51,8 @@ func build(t *testing.T) *harness {
 	store := memory.New()
 	md := marketdata.New()
 	svc := trading.New(store, md, cfg, zap.NewNop())
-	app := server.New(cfg, zap.NewNop()).App
+	srv := server.New(cfg, zap.NewNop())
+	app := srv.App
 	authMw := middleware.Auth(store, cfg.Auth)
 
 	health.New().Register(app)
@@ -60,6 +61,7 @@ func build(t *testing.T) *harness {
 	users.New(store).Register(app, authMw)
 	orders.New(svc).Register(app, authMw)
 	apikeys.New(store).Register(app, authMw)
+	srv.RegisterNotFound() // Django-style HTML 404, same as both mains
 	return &harness{app: app, md: md, svc: svc}
 }
 

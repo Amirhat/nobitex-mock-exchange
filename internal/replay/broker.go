@@ -55,12 +55,19 @@ type Broker struct {
 	mu       sync.RWMutex
 	handlers map[string][]func([]byte)
 
+	// serial holds one dispatch lock per published subject, mirroring the NATS
+	// client's delivery contract: one async subscription = one dispatcher
+	// goroutine, so a subject's handler is never invoked concurrently with
+	// itself, while distinct subjects may interleave. Written once in
+	// NewBroker, read-only afterwards.
+	serial map[string]*sync.Mutex
+
 	lifecycle sync.Mutex
 	started   bool
 	closed    bool
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
-	connected atomic.Bool
+	live      atomic.Int32 // running replay goroutines; Connected() == live > 0
 }
 
 // NewBroker builds a replay broker over parsed scenarios. Subjects come from
@@ -72,6 +79,10 @@ func NewBroker(scenarios []Scenario, cfg config.NATSConfig, logger *zap.Logger) 
 		trSubject: cfg.TradeSubject,
 		logger:    logger.With(zap.String("component", "replay")),
 		handlers:  map[string][]func([]byte){},
+		serial: map[string]*sync.Mutex{
+			cfg.OrderbookSubject: {},
+			cfg.TradeSubject:     {},
+		},
 	}
 }
 
@@ -84,8 +95,10 @@ func (b *Broker) Subscribe(subject string, handler func([]byte)) error {
 	return nil
 }
 
-// Connected reports whether replay is running.
-func (b *Broker) Connected() bool { return b.connected.Load() }
+// Connected reports whether any replay goroutine is live — it turns false
+// after Close AND after the start context is canceled, matching the NATS
+// broker's "is the feed actually flowing" semantics.
+func (b *Broker) Connected() bool { return b.live.Load() > 0 }
 
 // Start launches one replay goroutine per scenario. Call it after the feed has
 // subscribed so the t=0 events of the very first loop are delivered. Starting
@@ -98,9 +111,9 @@ func (b *Broker) Start(ctx context.Context) {
 	}
 	b.started = true
 	ctx, b.cancel = context.WithCancel(ctx)
-	b.connected.Store(true)
 	for i := range b.scenarios {
 		b.wg.Add(1)
+		b.live.Add(1)
 		go b.run(ctx, b.scenarios[i])
 	}
 	b.logger.Info("replay started", zap.Int("scenarios", len(b.scenarios)))
@@ -118,7 +131,6 @@ func (b *Broker) Close() {
 	cancel := b.cancel
 	b.lifecycle.Unlock()
 
-	b.connected.Store(false)
 	if cancel != nil {
 		cancel()
 	}
@@ -130,23 +142,20 @@ func (b *Broker) Close() {
 // accumulates across events or loops.
 func (b *Broker) run(ctx context.Context, sc Scenario) {
 	defer b.wg.Done()
-	timer := time.NewTimer(time.Hour)
-	if !timer.Stop() {
-		<-timer.C
-	}
-	defer timer.Stop()
+	defer b.live.Add(-1)
 
+	symbol := sc.Market.Dash()
 	dur := time.Duration(sc.DurationMs) * time.Millisecond
 	loopStart := time.Now()
 	for {
 		for i := range sc.Events {
 			deadline := loopStart.Add(time.Duration(sc.Events[i].TMs) * time.Millisecond)
-			if !sleepUntil(ctx, timer, deadline) {
+			if !sleepUntil(ctx, deadline) {
 				return
 			}
-			b.emit(&sc, &sc.Events[i])
+			b.emit(symbol, &sc.Events[i])
 		}
-		if !sleepUntil(ctx, timer, loopStart.Add(dur)) {
+		if !sleepUntil(ctx, loopStart.Add(dur)) {
 			return
 		}
 		loopStart = loopStart.Add(dur)
@@ -158,10 +167,12 @@ func (b *Broker) run(ctx context.Context, sc Scenario) {
 	}
 }
 
-// sleepUntil blocks until the absolute deadline or ctx cancellation, reusing
-// timer. It returns false when the context is done. Past deadlines return
-// immediately (catch-up bursts) but still honor cancellation.
-func sleepUntil(ctx context.Context, timer *time.Timer, deadline time.Time) bool {
+// sleepUntil blocks until the absolute deadline or ctx cancellation, returning
+// false when the context is done. Cancellation wins ties with the deadline so
+// cancel/Close is a strict emission barrier. Past deadlines return immediately
+// (catch-up bursts) but still honor cancellation. Timers on go >= 1.23 need no
+// Stop/drain ritual; the deferred Stop merely releases the timer early.
+func sleepUntil(ctx context.Context, deadline time.Time) bool {
 	d := time.Until(deadline)
 	if d <= 0 {
 		select {
@@ -171,21 +182,23 @@ func sleepUntil(ctx context.Context, timer *time.Timer, deadline time.Time) bool
 			return true
 		}
 	}
-	timer.Reset(d)
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		if !timer.Stop() {
-			<-timer.C
-		}
 		return false
 	case <-timer.C:
-		return true
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+			return true
+		}
 	}
 }
 
-func (b *Broker) emit(sc *Scenario, ev *Event) {
+func (b *Broker) emit(symbol string, ev *Event) {
 	ts := time.Now().UnixNano()
-	symbol := sc.Market.Dash()
 
 	var (
 		subject string
@@ -217,9 +230,19 @@ func (b *Broker) dispatch(subject string, data []byte) {
 	b.mu.RLock()
 	hs := b.handlers[subject]
 	b.mu.RUnlock()
+	if len(hs) == 0 {
+		return
+	}
+	// Serialize per subject like the NATS client would: a handler registered
+	// on one subject is never invoked concurrently with itself, even when
+	// several scenario goroutines publish to that subject at once.
+	if mu := b.serial[subject]; mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
 	// hs is a snapshot of the slice header. Concurrent Subscribes only append —
 	// they never mutate the first len(hs) elements — so iterating outside the
-	// lock is safe and a slow handler cannot block Subscribe.
+	// handlers lock is safe and a slow handler cannot block Subscribe.
 	for _, h := range hs {
 		h(data)
 	}

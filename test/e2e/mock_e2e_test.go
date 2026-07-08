@@ -2,8 +2,6 @@ package e2e
 
 import (
 	"context"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,27 +11,16 @@ import (
 
 	"nobitex-exchange/internal/config"
 	"nobitex-exchange/internal/feed"
-	"nobitex-exchange/internal/marketdata"
 	"nobitex-exchange/internal/replay"
-	"nobitex-exchange/internal/repos/memory"
-	"nobitex-exchange/internal/trading"
-	"nobitex-exchange/internal/transport/http/handler/apikeys"
-	"nobitex-exchange/internal/transport/http/handler/health"
-	"nobitex-exchange/internal/transport/http/handler/internaladmin"
-	"nobitex-exchange/internal/transport/http/handler/market"
-	"nobitex-exchange/internal/transport/http/handler/orders"
-	"nobitex-exchange/internal/transport/http/handler/users"
-	"nobitex-exchange/internal/transport/http/middleware"
-	"nobitex-exchange/internal/transport/http/server"
 
-	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
 )
 
-// buildMock wires the app exactly like build(t), except market data comes from
-// a CSV replay broker through the real feed decoder — the same composition
-// cmd/mock uses. Tests below then assert the same client-visible outcomes as
-// the server tests: that is the fidelity contract.
+// buildMock wires the exact build(t) app, but sources market data from a CSV
+// replay broker through the real feed decoder — the same composition cmd/mock
+// uses. Reusing build(t) keeps a single wiring definition in this package, so
+// the parity these tests prove is against the very app the server e2e tests
+// exercise.
 func buildMock(t *testing.T, files map[string]string) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,33 +34,18 @@ func buildMock(t *testing.T, files map[string]string) *harness {
 		t.Fatal(err)
 	}
 
-	cfg := &config.Config{
-		Fees:   config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
-		Market: config.MarketConfig{FallbackFillDelay: time.Hour, MatchInterval: 5 * time.Millisecond, FallbackPrice: "0"},
-		NATS:   config.NATSConfig{OrderbookSubject: "market.orderbook.nobitex_spot", TradeSubject: "market.trade.nobitex_spot"},
+	h := build(t)
+	natsCfg := config.NATSConfig{
+		OrderbookSubject: "market.orderbook.nobitex_spot",
+		TradeSubject:     "market.trade.nobitex_spot",
 	}
-	store := memory.New()
-	md := marketdata.New()
-
-	broker := replay.NewBroker(scs, cfg.NATS, zap.NewNop())
-	if err := feed.New(broker, md, cfg.NATS, zap.NewNop()).Start(); err != nil {
+	broker := replay.NewBroker(scs, natsCfg, zap.NewNop())
+	if err := feed.New(broker, h.md, natsCfg, zap.NewNop()).Start(); err != nil {
 		t.Fatal(err)
 	}
 	broker.Start(context.Background())
 	t.Cleanup(broker.Close)
-
-	svc := trading.New(store, md, cfg, zap.NewNop())
-	srv := server.New(cfg, zap.NewNop())
-	authMw := middleware.Auth(store, cfg.Auth)
-
-	health.New().Register(srv.App)
-	market.New(md).Register(srv.App)
-	internaladmin.New(store).Register(srv.App)
-	users.New(store).Register(srv.App, authMw)
-	orders.New(svc).Register(srv.App, authMw)
-	apikeys.New(store).Register(srv.App, authMw)
-	srv.RegisterNotFound()
-	return &harness{app: srv.App, md: md, svc: svc}
+	return h
 }
 
 // waitForCSVData blocks until the replayed book and at least one trade have
@@ -186,26 +158,12 @@ func TestMockE2E_PublicSurfaceParity(t *testing.T) {
 	}
 
 	// exact Persian 401 detail
-	rq, _ := http.NewRequest("GET", "/users/wallets/list", nil)
-	resp, err := h.app.Test(rq, fiber.TestConfig{Timeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 401 || !strings.Contains(string(body), "اطلاعات برای اعتبارسنجی ارسال نشده است.") {
-		t.Fatalf("401 shape: %d %s", resp.StatusCode, body)
+	if st, body := h.raw(t, "GET", "/users/wallets/list", nil); st != 401 || !strings.Contains(body, "اطلاعات برای اعتبارسنجی ارسال نشده است.") {
+		t.Fatalf("401 shape: %d %s", st, body)
 	}
 
 	// unknown routes render the Django-style HTML 404
-	rq, _ = http.NewRequest("GET", "/definitely/not/a/route", nil)
-	resp, err = h.app.Test(rq, fiber.TestConfig{Timeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 404 || !strings.Contains(strings.ToLower(string(body)), "<html") {
-		t.Fatalf("404 shape: %d %s", resp.StatusCode, body)
+	if st, body := h.raw(t, "GET", "/definitely/not/a/route", nil); st != 404 || !strings.Contains(strings.ToLower(body), "<html") {
+		t.Fatalf("404 shape: %d %s", st, body)
 	}
 }
