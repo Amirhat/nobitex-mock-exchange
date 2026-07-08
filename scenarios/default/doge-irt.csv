@@ -1,0 +1,17 @@
+# Silent gaps — ~5s of no events mid-loop (t=5s to t=10s) and a ~20.5s silent
+# tail (last event t=13.5s, end marker t=34s) before the loop restarts.
+# Stresses staleness detection, watchdogs, and reconnect logic. Loop: 34s.
+# Prices are wire-Toman (collector convention); the exchange serves them x10 as rials.
+t_ms,event,side,price,amount,bids,asks
+0,book,,,,32990@50000|32980@120000,33010@45000|33020@110000
+1000,trade,buy,33010,12000,,
+2000,book,,,,32995@48000|32985@118000,33015@44000|33025@108000
+3000,trade,sell,32995,18000,,
+4000,book,,,,32990@51000|32980@121000,33010@46000|33020@111000
+5000,trade,buy,33010,9000,,
+10000,book,,,,32985@52000|32975@122000,33005@47000|33015@112000
+11000,trade,sell,32985,21000,,
+12000,book,,,,32990@50500|32980@120500,33010@45500|33020@110500
+13000,trade,buy,33010,7500,,
+13500,book,,,,32990@50000|32980@120000,33010@45000|33020@110000
+34000,end,,,,,

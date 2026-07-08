@@ -56,7 +56,7 @@ func TestApplyHealth(t *testing.T) {
 
 func TestApplyTrade_StatsAndRing(t *testing.T) {
 	s := New()
-	s.ApplyTrade("NOPE", "buy", "1", "1", ns(1)) // ignored (unknown)
+	s.ApplyTrade("NOPE", "buy", "1", "1", ns(1))       // ignored (unknown)
 	s.ApplyTrade(sym, "buy", "notanumber", "1", ns(1)) // ignored (bad price)
 	if len(s.GetTrades(sym, 10)) != 0 {
 		t.Fatal("bad trades were recorded")

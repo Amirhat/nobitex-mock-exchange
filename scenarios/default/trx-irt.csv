@@ -1,0 +1,22 @@
+# Flash crash + V-recovery — -30%/-50%/-80%/-99% steps within ~1.7s, the bid
+# side evaporating mid-crash, then a stepped recovery to baseline. Stresses
+# circuit breakers, sanity bounds, and PnL/valuation math. Loop: 36s.
+# Prices are wire-Toman (collector convention); the exchange serves them x10 as rials.
+t_ms,event,side,price,amount,bids,asks
+0,book,,,,43490@90000|43480@210000,43510@85000|43520@200000
+2000,trade,buy,43500,15000,,
+8000,book,,,,30440@40000|30430@100000,30460@38000|30470@95000
+8100,trade,sell,30450,60000,,
+8400,book,,,,21740@25000|21730@70000,21760@24000|21770@65000
+8500,trade,sell,21750,90000,,
+8800,book,,,,8690@10000|8680@30000,8710@9500|8720@28000
+8900,trade,sell,8700,150000,,
+9200,book,,,,,8710@0.5
+9600,book,,,,434@5000,436@4800
+9700,trade,sell,435,250000,,
+12000,book,,,,8690@12000,8710@11000
+13000,book,,,,21740@20000,21760@19000
+14000,book,,,,30440@35000,30460@33000
+16000,book,,,,43490@88000|43480@205000,43510@84000|43520@198000
+16500,trade,buy,43500,8000,,
+36000,end,,,,,

@@ -14,6 +14,7 @@ Legend: ✅ implemented & validated · 🟡 partial / approximation · ❌ not i
 | TiDB persistence (`database/sql` + go-sql-driver, goose migrations embedded + CLI, auto-migrate on boot, `FOR UPDATE` wallet transactions, DSN timeouts) | ✅ | live round-trip against a `tiup playground` TiDB v8.5.5 |
 | DragonflyDB cache client (go-redis/v9) | ✅ wired | connect+fallback tested; not yet used on a hot path (see gaps) |
 | Graceful in-memory fallback for store/cache/feed — service always boots | ✅ | all three fallback paths exercised live |
+| `cmd/mock`: standalone variant with CSV-replay price feed (`internal/replay` behind the `nats.Broker` interface), zero external deps, committed adversarial scenario catalog (`scenarios/default/`, 10 markets) — see docs/mock-guide.md | ✅ | replay unit tests (wire shapes, timing, loops), in-process e2e parity vs server tests, process-level SIGTERM/SIGINT test booting the real binary against the committed catalog |
 | local-dev integration (svc.sh entry :9110, config, health probes `/health/live`) | ✅ | entry + config present (uncommitted in local-dev repo, pending review) |
 | Docker (multi-stage Dockerfile; full-stack compose: single-node TiDB `unistore` + NATS w/ auth + JetStream + Dragonfly + the mock on a private bridge, `.env`-driven credentials, named volumes) | ✅ built | compose not yet run (Docker down during dev) |
 | NATS username/password auth (`nats.username`/`nats.password`, must be set together; `nats.UserInfo` on connect) | ✅ built | wired into config + connect + compose; not yet exercised live |

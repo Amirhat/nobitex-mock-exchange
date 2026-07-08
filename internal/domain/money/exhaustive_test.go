@@ -17,11 +17,11 @@ func TestString_AllForms(t *testing.T) {
 		{"1", "1"},
 		{"1.0", "1"},
 		{"1.230", "1.23"},
-		{"103034142910", "103034142910"},          // integer, no dot -> untouched
-		{"0.00145700000000000000", "0.001457"},     // fractional trim
-		{"-1.5", "-1.5"},                           // negative fractional
-		{"-1.500", "-1.5"},                         // negative trim
-		{"-100", "-100"},                           // negative integer
+		{"103034142910", "103034142910"},       // integer, no dot -> untouched
+		{"0.00145700000000000000", "0.001457"}, // fractional trim
+		{"-1.5", "-1.5"},                       // negative fractional
+		{"-1.500", "-1.5"},                     // negative trim
+		{"-100", "-100"},                       // negative integer
 		{"0.10", "0.1"},
 		{"1000.00010", "1000.0001"},
 	}

@@ -1,0 +1,13 @@
+# Precision boundaries — tiny prices with deep decimals, huge quantities,
+# 18-decimal amounts, and a near-zero price print. Stresses decimal parsing,
+# rounding, and display formatting end to end. Loop: 30s.
+# Prices are wire-Toman (collector convention); the exchange serves them x10 as rials.
+t_ms,event,side,price,amount,bids,asks
+0,book,,,,1.7412345678901@123456789012.345678|1.74@999999999999.999999,1.75@500000000000|1.8@1000000000000
+3000,trade,buy,1.7499999999999999999,0.000000000000000001,,
+6000,book,,,,0.0000000001@999999999999999,1.75@1
+9000,trade,sell,0.0000000001,888888888888.888888,,
+12000,book,,,,1.741@100000000000|1.74@200000000000,1.742@100000000000|1.743@250000000000
+15000,trade,buy,1.741,123456789.123456789,,
+18000,trade,sell,1.74,0.000001,,
+30000,end,,,,,

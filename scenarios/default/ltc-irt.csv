@@ -1,0 +1,19 @@
+# Off-book prints + stale snapshots + health flap — identical snapshots repeat
+# (stale data), trades print far outside the book (33% above ask, 36% below
+# bid), and the collector's health flag drops for ~6s with no snapshots in
+# between. Stresses trade/book consistency checks and health handling.
+# Loop: 40s.
+# Prices are wire-Toman (collector convention); the exchange serves them x10 as rials.
+t_ms,event,side,price,amount,bids,asks
+0,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+2000,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+4000,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+6000,trade,buy,20000000,0.8,,
+8000,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+10000,trade,sell,10000000,1.5,,
+12000,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+14000,health,down,,,,
+20000,health,up,,,,
+22000,book,,,,15690000@1.2|15680000@3.0,15710000@1.1|15720000@2.8
+24000,trade,buy,15710000,0.6,,
+40000,end,,,,,

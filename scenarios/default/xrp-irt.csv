@@ -1,0 +1,20 @@
+# Thin / empty / refilling book — one-sided books, a fully empty book, a
+# zero-amount level, then a deep refill; trades print even while a side is
+# missing. Stresses best-bid/ask readers, VWAP walkers, and spread math.
+# Loop: 36s.
+# Prices are wire-Toman (collector convention); the exchange serves them x10 as rials.
+t_ms,event,side,price,amount,bids,asks
+0,book,,,,382900@800|382800@2000|382500@5000|382000@9000,383100@750|383200@1900|383500@4800|384000@8500
+2000,trade,buy,383100,300,,
+4000,book,,,,382900@0.5,383100@0.4
+6000,trade,sell,382900,0.3,,
+8000,book,,,,382900@800|382800@2000,
+9000,trade,buy,390000,450,,
+12000,book,,,,,383100@750|383200@1900
+14000,trade,sell,375000,600,,
+16000,book,,,,,
+18000,trade,buy,383000,100,,
+20000,book,,,,382900@700,386000@0|387000@1200
+24000,book,,,,382950@900|382850@2200|382600@5500|382100@9500|381500@15000,383050@850|383150@2100|383400@5200|383900@9000|384500@14000
+28000,trade,sell,382950,520,,
+36000,end,,,,,

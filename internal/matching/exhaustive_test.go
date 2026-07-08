@@ -114,7 +114,7 @@ func TestMatch_SkipsMalformedLevels(t *testing.T) {
 	s := marketdata.New()
 	s.ApplyOrderbook("BTC-IRT",
 		[][2]string{
-			{"notanumber", "1"}, // bad price -> continue
+			{"notanumber", "1"},   // bad price -> continue
 			{"100", "notanumber"}, // bad qty -> continue
 			{"100", "0"},          // zero qty -> continue
 			{"100", "-1"},         // negative qty -> continue

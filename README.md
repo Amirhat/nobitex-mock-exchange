@@ -65,6 +65,22 @@ curl -s -XPOST localhost:9110/market/orders/add -H "Authorization: Token $TOK" \
   -d '{"type":"buy","execution":"market","srcCurrency":"btc","dstCurrency":"rls","amount":"0.001"}'
 ```
 
+## Standalone mock with CSV price feeds (`cmd/mock`)
+
+Need live-looking market data with **zero** infrastructure? `cmd/mock` is the
+identical API surface with the NATS feed swapped for CSV scenario replay —
+orderbooks and trades per pair are read from `scenarios/default/` (or any
+folder), replayed on a realistic schedule, and looped forever:
+
+```bash
+make mock          # or: go run ./cmd/mock --scenarios-folder ./scenarios/default
+```
+
+The committed catalog covers calm baselines plus adversarial cases (silences,
+flash crashes, bursts, crossed/empty books, precision extremes) for
+stress-testing downstream consumers. CSV format spec, scenario catalog, and
+details: [docs/mock-guide.md](docs/mock-guide.md).
+
 ---
 
 ## Endpoints
@@ -244,13 +260,14 @@ full in-memory HTTP e2e (`test/e2e`).
 ## Project layout
 
 ```
-cmd/{server,migrate}          entrypoints
+cmd/{server,mock,migrate}     entrypoints (mock = CSV-replay feed, no infra)
 internal/config               viper config + env overrides
 internal/domain/{money,symbols,entities}
 internal/auth                 Ed25519 sign/verify, keypair/token/uid gen
 internal/repos/{tidb,memory}  Store impls (database/sql + goose ; in-memory)
 internal/cache/{dragonfly,memory}
 internal/messaging/nats       core NATS broker (+ noop)
+internal/replay               CSV scenario replay broker (cmd/mock feed)
 internal/feed                 NATS -> marketdata decode
 internal/marketdata           in-memory book/trades/stats/candles
 internal/matching             pure book-walking matcher
