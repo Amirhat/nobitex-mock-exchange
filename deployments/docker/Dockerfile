@@ -17,7 +17,7 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /app/bin/nobitex-exchange /app/nobitex-exchange
 COPY --from=builder /app/bin/migrate /app/migrate
-COPY config/config.yaml /app/config/config.yaml
+COPY api/openapi/swagger.yaml /app/api/openapi/swagger.yaml
 
 EXPOSE 9110 9111
 ENTRYPOINT ["/app/nobitex-exchange", "--config-folder", "/app/config", "--config-name", "config"]

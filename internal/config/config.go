@@ -94,6 +94,8 @@ type CacheConfig struct {
 type NATSConfig struct {
 	Enabled          bool   `mapstructure:"enabled"`
 	URL              string `mapstructure:"url"`
+	Username         string `mapstructure:"username"`
+	Password         string `mapstructure:"password"`
 	OrderbookSubject string `mapstructure:"orderbook_subject"`
 	TradeSubject     string `mapstructure:"trade_subject"`
 }
@@ -182,6 +184,9 @@ func (c *Config) validate() error {
 	if _, err := decimal.NewFromString(c.Fees.Maker); err != nil {
 		return fmt.Errorf("invalid fees.maker %q: %w", c.Fees.Maker, err)
 	}
+	if c.NATS.Enabled && ((c.NATS.Username == "" && c.NATS.Password != "") || (c.NATS.Username != "" && c.NATS.Password == "")) {
+		return fmt.Errorf("nats.username and nats.password must be set together")
+	}
 	return nil
 }
 
@@ -216,6 +221,8 @@ func setDefaults(v *viper.Viper) {
 
 	v.SetDefault("nats.enabled", true)
 	v.SetDefault("nats.url", "nats://127.0.0.1:4222")
+	v.SetDefault("nats.username", "")
+	v.SetDefault("nats.password", "")
 	v.SetDefault("nats.orderbook_subject", "market.orderbook.nobitex_spot")
 	v.SetDefault("nats.trade_subject", "market.trade.nobitex_spot")
 

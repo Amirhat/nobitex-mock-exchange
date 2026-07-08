@@ -21,7 +21,8 @@ func TestApplyOrderbook_And_Reads(t *testing.T) {
 	if _, ok := s.GetBook("ETH-IRT"); !ok {
 		t.Fatal("ticker-form apply not resolved to canonical key")
 	}
-	s.ApplyOrderbook(sym, [][2]string{{"100", "0.5"}}, [][2]string{{"90", "0.4"}}, ns(1700000000))
+	// Wire prices are Toman; the store converts to rials (x10): ask 100, bid 90.
+	s.ApplyOrderbook(sym, [][2]string{{"10", "0.5"}}, [][2]string{{"9", "0.4"}}, ns(1700000000))
 	b, ok := s.GetBook(sym)
 	if !ok || b.LastUpdate != 1700000000000 || len(b.Asks) != 1 || len(b.Bids) != 1 {
 		t.Fatalf("book = %+v ok=%v", b, ok)
@@ -60,10 +61,11 @@ func TestApplyTrade_StatsAndRing(t *testing.T) {
 	if len(s.GetTrades(sym, 10)) != 0 {
 		t.Fatal("bad trades were recorded")
 	}
-	// three real trades, high/low/latest/volume roll
-	s.ApplyTrade(sym, "buy", "100", "1", ns(1000))
-	s.ApplyTrade(sym, "sell", "120", "2", ns(1001)) // new high
-	s.ApplyTrade(sym, "buy", "90", "1", ns(1002))   // new low
+	// three real trades, high/low/latest/volume roll (wire Toman prices are
+	// stored x10 as rials: 100, 120, 90)
+	s.ApplyTrade(sym, "buy", "10", "1", ns(1000))
+	s.ApplyTrade(sym, "sell", "12", "2", ns(1001)) // new high
+	s.ApplyTrade(sym, "buy", "9", "1", ns(1002))   // new low
 	st, ok := s.GetStats(sym)
 	if !ok {
 		t.Fatal("no stats")
@@ -94,7 +96,8 @@ func TestApplyTrade_StatsAndRing(t *testing.T) {
 
 func TestGetStats_BookOnlyNoTrades(t *testing.T) {
 	s := New()
-	s.ApplyOrderbook(sym, [][2]string{{"103", "1"}}, [][2]string{{"101", "1"}}, ns(1))
+	// Wire prices are Toman; the store converts to rials (x10): ask 103, bid 101.
+	s.ApplyOrderbook(sym, [][2]string{{"10.3", "1"}}, [][2]string{{"10.1", "1"}}, ns(1))
 	st, _ := s.GetStats(sym)
 	if st.BestSell != "103" || st.BestBuy != "101" {
 		t.Fatalf("best px = %s/%s", st.BestSell, st.BestBuy)
@@ -136,16 +139,17 @@ func TestCandles(t *testing.T) {
 	if s.Candles(sym, 60, 0, 100, true) != nil {
 		t.Fatal("no-symbol candles should be nil")
 	}
-	// trades in two 60s buckets; rial market divides price by 10
-	s.ApplyTrade(sym, "buy", "1000", "1", ns(0))  // bucket 0
-	s.ApplyTrade(sym, "buy", "1200", "2", ns(20)) // bucket 0 (new high)
-	s.ApplyTrade(sym, "buy", "800", "1", ns(40))  // bucket 0 (new low)
-	s.ApplyTrade(sym, "buy", "1100", "1", ns(90)) // bucket 60
+	// trades in two 60s buckets; wire Toman prices are stored x10 as rials
+	// (1000, 1200, 800, 1100) and rial candle rendering divides back by 10
+	s.ApplyTrade(sym, "buy", "100", "1", ns(0))  // bucket 0
+	s.ApplyTrade(sym, "buy", "120", "2", ns(20)) // bucket 0 (new high)
+	s.ApplyTrade(sym, "buy", "80", "1", ns(40))  // bucket 0 (new low)
+	s.ApplyTrade(sym, "buy", "110", "1", ns(90)) // bucket 60
 	c := s.Candles(sym, 60, 0, 200, true)
 	if len(c) != 2 {
 		t.Fatalf("candles = %d, want 2", len(c))
 	}
-	// bucket 0: o=100(1000/10) h=120 l=80 c=80 v=4
+	// bucket 0: o=100 (1000 rls /10) h=120 l=80 c=80 v=4
 	b0 := c[0]
 	if b0.Open != 100 || b0.High != 120 || b0.Low != 80 || b0.Close != 80 || b0.Volume != 4 {
 		t.Fatalf("bucket0 = %+v", b0)

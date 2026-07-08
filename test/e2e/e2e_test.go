@@ -128,8 +128,10 @@ func (h *harness) wallet(t *testing.T, token, ccy string) (bal, blocked, active 
 
 func TestE2E_BasicFlowAndShapes(t *testing.T) {
 	h := build(t)
-	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"103300000000", "1"}}, [][2]string{{"103000000000", "1"}}, time.Now().UnixNano())
-	h.md.ApplyTrade("BTC-IRT", "buy", "103100000000", "0.01", time.Now().UnixNano())
+	// Wire prices are Toman; the store converts to rials (x10): ask
+	// 103300000000 rls, bid 103000000000 rls, last trade 103100000000 rls.
+	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"10330000000", "1"}}, [][2]string{{"10300000000", "1"}}, time.Now().UnixNano())
+	h.md.ApplyTrade("BTC-IRT", "buy", "10310000000", "0.01", time.Now().UnixNano())
 
 	id, token, _ := h.account(t)
 	h.fund(t, id, "rls", "100000000000")
@@ -163,8 +165,9 @@ func TestE2E_BasicFlowAndShapes(t *testing.T) {
 
 func TestE2E_ComplexJourney(t *testing.T) {
 	h := build(t)
-	// thin ask (0.3) so a 1.0 limit buy partially fills on placement
-	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"100", "0.3"}}, nil, time.Now().UnixNano())
+	// thin ask (0.3 @100 rls — Toman wire x10) so a 1.0 limit buy partially
+	// fills on placement
+	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"10", "0.3"}}, nil, time.Now().UnixNano())
 
 	id, token, _ := h.account(t)
 	h.fund(t, id, "rls", "1000000")
@@ -178,9 +181,10 @@ func TestE2E_ComplexJourney(t *testing.T) {
 	if limitOrder["status"] != "Active" || limitOrder["partial"] != true || limitOrder["matchedAmount"] != "0.3" {
 		t.Fatalf("limit partial fill wrong: %v", limitOrder)
 	}
-	// move the ask above the limit so the resting 0.7 no longer crosses, then
-	// start the sweeper (deferred fills / stop triggers).
-	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"110", "0.3"}}, nil, time.Now().UnixNano())
+	// move the ask above the limit (110 rls — Toman wire x10) so the resting
+	// 0.7 no longer crosses, then start the sweeper (deferred fills / stop
+	// triggers).
+	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"11", "0.3"}}, nil, time.Now().UnixNano())
 	h.startSweeper(t)
 
 	// balances after the partial fill
@@ -196,8 +200,9 @@ func TestE2E_ComplexJourney(t *testing.T) {
 		`{"type":"buy","execution":"stop_market","srcCurrency":"btc","dstCurrency":"rls","amount":"0.1","stopPrice":"90"}`, auth)
 	stopID := int64(sres["order"].(map[string]any)["id"].(float64))
 
-	// 3) a trade at 111 crosses the stop -> sweeper triggers -> fills 0.1 @ ask 110
-	h.md.ApplyTrade("BTC-IRT", "buy", "111", "1", time.Now().UnixNano())
+	// 3) a trade at 111 rls (Toman wire x10) crosses the stop -> sweeper
+	// triggers -> fills 0.1 @ ask 110
+	h.md.ApplyTrade("BTC-IRT", "buy", "11.1", "1", time.Now().UnixNano())
 	waitStatus(t, h, token, stopID, "Done")
 
 	// triggered stop keeps its placed execution on the wire
@@ -339,8 +344,9 @@ func auth2Sign(seed, ts, method, path, body string) (string, error) {
 
 func TestE2E_ConcurrentPlacementConservesBalance(t *testing.T) {
 	h := build(t)
-	// deep book so each market buy of 1 fills fully at 100 (cost 100)
-	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"100", "1000000"}}, nil, time.Now().UnixNano())
+	// deep book so each market buy of 1 fills fully at 100 rls (cost 100;
+	// Toman wire x10)
+	h.md.ApplyOrderbook("BTC-IRT", [][2]string{{"10", "1000000"}}, nil, time.Now().UnixNano())
 	id, token, _ := h.account(t)
 	// fund exactly enough for 5 fills (5*100 = 500), plus 50 leftover
 	h.fund(t, id, "rls", "550")

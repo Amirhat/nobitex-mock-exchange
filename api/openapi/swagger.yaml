@@ -1,0 +1,1104 @@
+openapi: 3.0.3
+info:
+  title: Nobitex Mock Exchange API
+  description: |
+    High-fidelity mock of the Nobitex spot exchange API.
+
+    Conventions (matching real Nobitex):
+    - Success responses carry `{"status": "ok", ...}`.
+    - Business errors (4xx) carry `{"status": "failed", "code": "<Code>", "message": "<msg>"}`.
+    - Missing/invalid credentials return HTTP 401 with a Persian `detail` body.
+    - All monetary values are compact decimal **strings** in rials, EXCEPT the
+      UDF OHLCV history endpoint whose prices are Toman (rials / 10).
+    - `/internal/*` endpoints are test/dev helpers and are NOT part of the real Nobitex API.
+
+    Authentication is either `Authorization: Token <token>` or the Ed25519
+    `Nobitex-Key` / `Nobitex-Signature` / `Nobitex-Timestamp` header triple.
+  version: 1.0.0
+servers:
+  - url: /
+tags:
+  - name: Health
+    description: Liveness and readiness probes
+  - name: Market Data
+    description: Public (unauthenticated) market data
+  - name: UDF
+    description: TradingView UDF datafeed endpoints
+  - name: Users
+    description: Authenticated profile and wallet endpoints
+  - name: API Keys
+    description: Authenticated Ed25519 API-key management
+  - name: Orders
+    description: Authenticated spot trading
+  - name: WebSocket
+    description: WebSocket auth helper
+  - name: Internal
+    description: Unauthenticated test/dev helpers (not part of the real Nobitex API)
+
+paths:
+  # ---------------------------------------------------------------- health --
+  /check:
+    get:
+      tags: [Health]
+      summary: Service check
+      operationId: check
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: nobitex-exchange }
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: healthLive
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      operationId: healthReady
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+
+  # ---------------------------------------------------------- market data --
+  /market/stats:
+    get:
+      tags: [Market Data]
+      summary: Market statistics
+      description: |
+        Without query parameters, returns stats for every known market.
+        With `srcCurrency` and `dstCurrency`, returns stats for that single market
+        keyed as `src-dst` (e.g. `btc-usdt`).
+      operationId: marketStats
+      parameters:
+        - name: srcCurrency
+          in: query
+          schema: { type: string, example: btc }
+        - name: dstCurrency
+          in: query
+          schema: { type: string, example: usdt }
+      responses:
+        "200":
+          description: Per-market statistics.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  stats:
+                    type: object
+                    additionalProperties:
+                      $ref: "#/components/schemas/MarketStats"
+                  global:
+                    type: object
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /v3/orderbook/{symbol}:
+    get:
+      tags: [Market Data]
+      summary: Orderbook snapshot (v3)
+      description: |
+        Returns the orderbook for one market, or for every market when
+        `symbol` is `all` (each market keyed by its ticker, e.g. `BTCUSDT`).
+      operationId: orderbookV3
+      parameters:
+        - $ref: "#/components/parameters/PathSymbol"
+      responses:
+        "200":
+          description: Orderbook snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  lastUpdate:
+                    type: integer
+                    format: int64
+                    description: Milliseconds since epoch.
+                  lastTradePrice: { type: string, example: "1745000000" }
+                  bids:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrderbookLevel" }
+                  asks:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrderbookLevel" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /v2/depth/{symbol}:
+    get:
+      tags: [Market Data]
+      summary: Orderbook depth (v2)
+      operationId: depthV2
+      parameters:
+        - $ref: "#/components/parameters/PathSymbol"
+      responses:
+        "200":
+          description: Depth snapshot (`lastUpdate` is a string here).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  lastUpdate: { type: string, example: "1719650000000" }
+                  bids:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrderbookLevel" }
+                  asks:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrderbookLevel" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /v2/trades/{symbol}:
+    get:
+      tags: [Market Data]
+      summary: Recent public trades (v2)
+      operationId: tradesV2
+      parameters:
+        - $ref: "#/components/parameters/PathSymbol"
+      responses:
+        "200":
+          description: Up to 100 most recent trades.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  trades:
+                    type: array
+                    items: { $ref: "#/components/schemas/PublicTrade" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /v2/options:
+    get:
+      tags: [Market Data]
+      summary: Feature flags
+      operationId: options
+      responses:
+        "200":
+          description: Enabled features (stable subset of real Nobitex).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  features: { type: object }
+                  nobitex: { type: object }
+
+  # ------------------------------------------------------------------ UDF --
+  /market/udf/config:
+    get:
+      tags: [UDF]
+      summary: TradingView UDF datafeed configuration
+      operationId: udfConfig
+      responses:
+        "200":
+          description: Static UDF config (byte-identical to real Nobitex).
+          content:
+            application/json:
+              schema: { type: object }
+  /market/udf/history:
+    get:
+      tags: [UDF]
+      summary: OHLCV candles
+      description: |
+        The ONLY endpoint whose prices are **Toman** (rials / 10).
+        Empty ranges return `{"s": "no_data"}`.
+      operationId: udfHistory
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          schema: { type: string, example: BTCUSDT }
+        - name: resolution
+          in: query
+          required: true
+          description: "One of: 1, 5, 15, 30, 60, 180, 240, 360, 720, D, 1D, 2D, 3D (minutes unless suffixed with D)."
+          schema: { type: string, example: "60" }
+        - name: from
+          in: query
+          schema: { type: integer, format: int64, description: "Unix seconds." }
+        - name: to
+          in: query
+          required: true
+          schema: { type: integer, format: int64, description: "Unix seconds." }
+      responses:
+        "200":
+          description: Candle arrays, `no_data`, or an UDF error object.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  s:
+                    type: string
+                    enum: [ok, no_data, error]
+                  errmsg: { type: string }
+                  t: { type: array, items: { type: integer, format: int64 } }
+                  o: { type: array, items: { type: number } }
+                  h: { type: array, items: { type: number } }
+                  l: { type: array, items: { type: number } }
+                  c: { type: array, items: { type: number } }
+                  v: { type: array, items: { type: number } }
+  /market/udf/search:
+    get:
+      tags: [UDF]
+      summary: Symbol search
+      operationId: udfSearch
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string, example: BTC }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30 }
+      responses:
+        "200":
+          description: Matching symbols.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/UDFSymbol" }
+  /market/udf/symbols:
+    get:
+      tags: [UDF]
+      summary: Symbol metadata
+      operationId: udfSymbols
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          schema: { type: string, example: BTCUSDT }
+      responses:
+        "200":
+          description: Symbol resolve info, or `{"s":"error","errmsg":"unknown_symbol"}`.
+          content:
+            application/json:
+              schema: { type: object }
+
+  # ---------------------------------------------------------------- users --
+  /users/profile:
+    get:
+      tags: [Users]
+      summary: Authenticated user profile
+      operationId: usersProfile
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      responses:
+        "200":
+          description: Profile.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  profile: { $ref: "#/components/schemas/Profile" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/wallets/list:
+    get:
+      tags: [Users]
+      summary: List wallets
+      operationId: walletsList
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      responses:
+        "200":
+          description: All wallets of the authenticated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  wallets:
+                    type: array
+                    items: { $ref: "#/components/schemas/Wallet" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/wallets/balance:
+    post:
+      tags: [Users]
+      summary: Single-currency balance
+      operationId: walletBalance
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency]
+              properties:
+                currency: { type: string, example: usdt }
+      responses:
+        "200":
+          description: Balance for the currency (wallet auto-created if absent).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  balance: { type: string, example: "1000.5" }
+                  blockedBalance: { type: string, example: "0" }
+                  activeBalance: { type: string, example: "1000.5" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/wallets/transactions/list:
+    get:
+      tags: [Users]
+      summary: List wallet transactions
+      operationId: walletTransactionsGet
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - name: currency
+          in: query
+          schema: { type: string, example: usdt }
+      responses:
+        "200":
+          $ref: "#/components/responses/TransactionsList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Users]
+      summary: List wallet transactions (POST variant)
+      description: Filter is read from the `currency` query parameter for both verbs.
+      operationId: walletTransactionsPost
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - name: currency
+          in: query
+          schema: { type: string, example: usdt }
+      responses:
+        "200":
+          $ref: "#/components/responses/TransactionsList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # -------------------------------------------------------------- api keys --
+  /users/api-keys/generate:
+    post:
+      tags: [API Keys]
+      summary: Generate an Ed25519 API key
+      description: The private seed (`secretKey`) is returned ONCE and never stored.
+      operationId: apiKeysGenerate
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string, example: my-bot }
+                permissions: { type: string, default: "trade,read", example: "trade,read" }
+      responses:
+        "200":
+          description: Newly generated keypair.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  apiKey: { type: string, description: Public key. }
+                  secretKey: { type: string, description: Private seed — shown only once. }
+                  label: { type: string }
+                  permissions: { type: string }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/api-keys/list:
+    get:
+      tags: [API Keys]
+      summary: List API keys
+      operationId: apiKeysList
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      responses:
+        "200":
+          description: API keys of the authenticated user (public parts only).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  apiKeys:
+                    type: array
+                    items: { $ref: "#/components/schemas/APIKey" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/api-keys/delete:
+    post:
+      tags: [API Keys]
+      summary: Delete an API key
+      operationId: apiKeysDelete
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  deleted: { type: string, example: "42" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/BusinessError"
+
+  # --------------------------------------------------------------- orders --
+  /market/orders/add:
+    post:
+      tags: [Orders]
+      summary: Place an order
+      operationId: ordersAdd
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, srcCurrency, dstCurrency, amount]
+              properties:
+                type:
+                  type: string
+                  enum: [buy, sell]
+                execution:
+                  type: string
+                  description: Defaults to `limit`.
+                  enum: [limit, market, stop_limit, stop_market]
+                srcCurrency: { type: string, example: btc }
+                dstCurrency: { type: string, example: usdt }
+                amount: { type: string, example: "0.01" }
+                price: { type: string, example: "1745000000" }
+                stopPrice: { type: string, description: "Stop trigger price (stop orders)." }
+                param1: { type: string, description: "Legacy alias for stopPrice." }
+                clientOrderId: { type: string }
+      responses:
+        "200":
+          description: Placed order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  order: { $ref: "#/components/schemas/Order" }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /market/orders/status:
+    post:
+      tags: [Orders]
+      summary: Get one order
+      operationId: ordersStatus
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  order: { $ref: "#/components/schemas/Order" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/BusinessError"
+  /market/orders/list:
+    get:
+      tags: [Orders]
+      summary: List orders
+      operationId: ordersListGet
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - $ref: "#/components/parameters/OrderStatusFilter"
+        - $ref: "#/components/parameters/QuerySrcCurrency"
+        - $ref: "#/components/parameters/QueryDstCurrency"
+      responses:
+        "200":
+          $ref: "#/components/responses/OrdersList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Orders]
+      summary: List orders (POST variant)
+      description: Filters may come from the query string or the JSON body.
+      operationId: ordersListPost
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - $ref: "#/components/parameters/OrderStatusFilter"
+        - $ref: "#/components/parameters/QuerySrcCurrency"
+        - $ref: "#/components/parameters/QueryDstCurrency"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, example: open }
+                srcCurrency: { type: string, example: btc }
+                dstCurrency: { type: string, example: usdt }
+      responses:
+        "200":
+          $ref: "#/components/responses/OrdersList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /market/orders/update-status:
+    post:
+      tags: [Orders]
+      summary: Update order status (cancel)
+      description: Only cancellation is supported (`status` = `canceled`).
+      operationId: ordersUpdateStatus
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order, status]
+              properties:
+                order: { type: integer, format: int64 }
+                status: { type: string, enum: [canceled, cancelled] }
+      responses:
+        "200":
+          description: Canceled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  updatedStatus: { type: string, example: Canceled }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /market/orders/cancel-old:
+    post:
+      tags: [Orders]
+      summary: Mass-cancel open orders
+      operationId: ordersCancelOld
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                srcCurrency: { type: string, example: btc }
+                dstCurrency: { type: string, example: usdt }
+      responses:
+        "200":
+          description: Number of orders canceled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  canceledCount: { type: integer }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /market/trades/list:
+    get:
+      tags: [Orders]
+      summary: List own trades
+      operationId: tradesListGet
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - $ref: "#/components/parameters/QuerySrcCurrency"
+        - $ref: "#/components/parameters/QueryDstCurrency"
+      responses:
+        "200":
+          $ref: "#/components/responses/UserTradesList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Orders]
+      summary: List own trades (POST variant)
+      description: Filters may come from the query string or the JSON body.
+      operationId: tradesListPost
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      parameters:
+        - $ref: "#/components/parameters/QuerySrcCurrency"
+        - $ref: "#/components/parameters/QueryDstCurrency"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                srcCurrency: { type: string, example: btc }
+                dstCurrency: { type: string, example: usdt }
+      responses:
+        "200":
+          $ref: "#/components/responses/UserTradesList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ------------------------------------------------------------- websocket --
+  /auth/ws/token/:
+    get:
+      tags: [WebSocket]
+      summary: Mint a WebSocket connection token
+      operationId: wsToken
+      security:
+        - tokenAuth: []
+        - nobitexSignature: []
+      responses:
+        "200":
+          description: Token for the Centrifugo-style WebSocket server.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  token: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # -------------------------------------------------------------- internal --
+  /internal/users:
+    post:
+      tags: [Internal]
+      summary: Create a user
+      operationId: internalCreateUser
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: { type: string, description: "Defaults to user_<uid-prefix>." }
+                email: { type: string }
+                level: { type: integer, default: 44 }
+      responses:
+        "200":
+          description: Created user.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  user:
+                    type: object
+                    properties:
+                      id: { type: integer, format: int64 }
+                      uid: { type: string }
+                      username: { type: string }
+                      email: { type: string }
+                      level: { type: integer }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /internal/users/{id}/keypair:
+    post:
+      tags: [Internal]
+      summary: Mint an Ed25519 keypair for a user
+      description: "`publicKey` maps to routexec's api_key, `privateKey` (seed) to secret_key."
+      operationId: internalGenKeypair
+      parameters:
+        - $ref: "#/components/parameters/PathUserID"
+      responses:
+        "200":
+          description: Keypair.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  userId: { type: integer, format: int64 }
+                  publicKey: { type: string }
+                  privateKey: { type: string }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "404":
+          $ref: "#/components/responses/BusinessError"
+  /internal/users/{id}/token:
+    post:
+      tags: [Internal]
+      summary: Mint an auth token for a user
+      operationId: internalGenToken
+      parameters:
+        - $ref: "#/components/parameters/PathUserID"
+      responses:
+        "200":
+          description: "Token usable as `Authorization: Token <token>`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  token: { type: string }
+                  userId: { type: integer, format: int64 }
+        "400":
+          $ref: "#/components/responses/BusinessError"
+        "404":
+          $ref: "#/components/responses/BusinessError"
+  /internal/wallets/increase:
+    post:
+      tags: [Internal]
+      summary: Increase a wallet balance
+      description: Amounts are in the canonical stored unit (RIALS for rial markets).
+      operationId: internalWalletIncrease
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WalletAdjustRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/WalletAdjusted"
+        "400":
+          $ref: "#/components/responses/BusinessError"
+  /internal/wallets/decrease:
+    post:
+      tags: [Internal]
+      summary: Decrease a wallet balance
+      description: Fails with `InsufficientBalance` when the balance is too low.
+      operationId: internalWalletDecrease
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WalletAdjustRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/WalletAdjusted"
+        "400":
+          $ref: "#/components/responses/BusinessError"
+
+components:
+  securitySchemes:
+    tokenAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: "`Authorization: Token <token>` (DRF-style)."
+    nobitexSignature:
+      type: apiKey
+      in: header
+      name: Nobitex-Signature
+      description: |
+        Ed25519 signature auth: send `Nobitex-Key` (public key),
+        `Nobitex-Signature` (signature over method|path|body|timestamp) and
+        `Nobitex-Timestamp` (unix seconds) together.
+
+  parameters:
+    PathSymbol:
+      name: symbol
+      in: path
+      required: true
+      description: Market ticker (`BTCUSDT`) or dash form (`BTC-USDT`).
+      schema: { type: string, example: BTCUSDT }
+    PathUserID:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    QuerySrcCurrency:
+      name: srcCurrency
+      in: query
+      schema: { type: string, example: btc }
+    QueryDstCurrency:
+      name: dstCurrency
+      in: query
+      schema: { type: string, example: usdt }
+    OrderStatusFilter:
+      name: status
+      in: query
+      description: "`open`/`active`/`undone` → open orders, `done` → filled, `close`/`canceled` → canceled."
+      schema:
+        type: string
+        enum: [open, active, undone, done, close, canceled, cancelled]
+
+  responses:
+    BusinessError:
+      description: Business error envelope.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/FailedEnvelope"
+    Unauthorized:
+      description: Missing or invalid credentials (Nobitex's exact 401 body).
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              detail:
+                type: string
+                example: "اطلاعات برای اعتبارسنجی ارسال نشده است."
+    OrdersList:
+      description: Up to 100 orders, newest first.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: { type: string, example: ok }
+              orders:
+                type: array
+                items: { $ref: "#/components/schemas/Order" }
+    UserTradesList:
+      description: Up to 100 own trades, newest first.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: { type: string, example: ok }
+              trades:
+                type: array
+                items: { $ref: "#/components/schemas/UserTrade" }
+    TransactionsList:
+      description: Up to 100 wallet transactions.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: { type: string, example: ok }
+              transactions:
+                type: array
+                items: { $ref: "#/components/schemas/WalletTransaction" }
+    WalletAdjusted:
+      description: Wallet after the adjustment.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: { type: string, example: ok }
+              wallet: { $ref: "#/components/schemas/Wallet" }
+
+  schemas:
+    FailedEnvelope:
+      type: object
+      properties:
+        status: { type: string, example: failed }
+        code: { type: string, example: InvalidCurrency }
+        message: { type: string }
+    MarketStats:
+      type: object
+      properties:
+        isClosed: { type: boolean }
+        bestSell: { type: string, example: "1745000000" }
+        bestBuy: { type: string, example: "1744000000" }
+        volumeSrc: { type: string }
+        volumeDst: { type: string }
+        latest: { type: string }
+        mark: { type: string }
+        dayLow: { type: string }
+        dayHigh: { type: string }
+        dayOpen: { type: string }
+        dayClose: { type: string }
+        dayChange: { type: string }
+    OrderbookLevel:
+      type: array
+      description: "[price, amount] as decimal strings."
+      items: { type: string }
+      minItems: 2
+      maxItems: 2
+      example: ["1745000000", "0.5"]
+    PublicTrade:
+      type: object
+      properties:
+        time:
+          type: integer
+          format: int64
+          description: Milliseconds since epoch.
+        price: { type: string }
+        volume: { type: string }
+        type: { type: string, enum: [buy, sell] }
+    UDFSymbol:
+      type: object
+      properties:
+        symbol: { type: string, example: BTCUSDT }
+        full_name: { type: string, example: "Nobitex:BTCUSDT" }
+        description: { type: string }
+        exchange: { type: string, example: Nobitex }
+        ticker: { type: string }
+        type: { type: string, example: crypto-currency }
+    Profile:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        email: { type: string }
+        level: { type: integer, example: 44 }
+        nickname: { type: string }
+        emailConfirmed: { type: boolean }
+        mobileConfirmed: { type: boolean }
+        options: { type: object }
+        verifications: { type: object }
+        pnlTransparency: { type: boolean }
+        userType: { type: string, example: Level44 }
+    Wallet:
+      type: object
+      properties:
+        currency: { type: string, example: usdt }
+        balance: { type: string, example: "1000.5" }
+        blockedBalance: { type: string, example: "10" }
+        activeBalance: { type: string, example: "990.5" }
+    WalletTransaction:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        currency: { type: string }
+        amount: { type: string }
+        balance: { type: string, description: Balance after the transaction. }
+        type: { type: string }
+        description: { type: string }
+        created_at: { type: string, example: "2026-01-02T15:04:05.999999+00:00" }
+    APIKey:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        apiKey: { type: string, description: Public key. }
+        label: { type: string }
+        permissions: { type: string, example: "trade,read" }
+        createdAt: { type: string, example: "2026-01-02T15:04:05.999999+00:00" }
+    Order:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        type: { type: string, enum: [buy, sell] }
+        execution: { type: string, example: Limit, description: "CamelCase: Limit, Market, StopLimit, StopMarket." }
+        tradeType: { type: string, example: spot }
+        srcCurrency: { type: string, example: btc }
+        dstCurrency: { type: string, example: usdt }
+        market: { type: string, example: BTC-USDT }
+        price: { type: string, description: "Decimal string, or the literal \"market\" for market orders." }
+        amount: { type: string }
+        matchedAmount: { type: string }
+        unmatchedAmount: { type: string }
+        totalPrice: { type: string }
+        totalOrderPrice: { type: string }
+        averagePrice: { type: string }
+        fee: { type: string }
+        status: { type: string, enum: [Active, Done, Canceled], example: Active }
+        partial: { type: boolean }
+        user: { type: string, example: "7" }
+        created_at: { type: string, example: "2026-01-02T15:04:05.999999+00:00" }
+        param1: { type: string, description: Stop price (stop orders only). }
+        clientOrderId: { type: string }
+    UserTrade:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        orderId: { type: integer, format: int64 }
+        srcCurrency: { type: string }
+        dstCurrency: { type: string }
+        market: { type: string, example: BTC-USDT }
+        type: { type: string, enum: [buy, sell] }
+        price: { type: string }
+        amount: { type: string }
+        total: { type: string }
+        fee: { type: string }
+        feeCurrency: { type: string }
+        isMaker: { type: boolean }
+        timestamp: { type: string, example: "2026-01-02T15:04:05.999999+00:00" }
+    WalletAdjustRequest:
+      type: object
+      required: [user, currency, amount]
+      properties:
+        user: { type: integer, format: int64 }
+        currency: { type: string, example: usdt }
+        amount: { type: string, description: Positive decimal string. }

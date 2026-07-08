@@ -31,8 +31,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// Timing knobs. Declared as vars (not consts) so tests can shorten them; the
-// production defaults are unchanged.
 var (
 	pingInterval = 25 * time.Second
 	readTimeout  = 75 * time.Second // > 2 missed pings

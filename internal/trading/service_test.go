@@ -22,9 +22,11 @@ func setup(t *testing.T) (*Service, repos.Store, *marketdata.Store) {
 	t.Helper()
 	store := memory.New()
 	md := marketdata.New()
+	// Wire prices are Toman; the store converts to rials (x10): best ask
+	// 103300000000 rls, best bid 103000000000 rls.
 	md.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"103300000000", "0.5"}, {"103400000000", "1.0"}},
-		[][2]string{{"103000000000", "0.4"}, {"102900000000", "0.6"}},
+		[][2]string{{"10330000000", "0.5"}, {"10340000000", "1.0"}},
+		[][2]string{{"10300000000", "0.4"}, {"10290000000", "0.6"}},
 		time.Now().UnixNano())
 	cfg := &config.Config{
 		Fees:   config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
@@ -322,7 +324,7 @@ func TestStopMarketTriggerImmutableExecutionNoDoubleRelease(t *testing.T) {
 
 	// Trigger: a trade at/above the stop price, but an EMPTY book (no asks), so
 	// the triggered order cannot fill and stays Active.
-	md.ApplyTrade("BTC-IRT", "buy", "150", "1", time.Now().UnixNano())
+	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // 150 rls stored (Toman wire x10)
 	svc.sweep()
 
 	got, _ := store.Orders().Get(context.Background(), o.ID)
@@ -366,10 +368,11 @@ func TestSweeperFillsRestingLimit(t *testing.T) {
 	if o.Status != entities.StatusActive {
 		t.Fatalf("should rest, got %s", o.Status)
 	}
-	// Book moves down: best ask now crosses the limit.
+	// Book moves down: best ask now crosses the limit (Toman wire x10: ask
+	// 89000000000 rls, bid 88000000000 rls).
 	md.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"89000000000", "1"}},
-		[][2]string{{"88000000000", "1"}},
+		[][2]string{{"8900000000", "1"}},
+		[][2]string{{"8800000000", "1"}},
 		time.Now().UnixNano())
 	svc.sweep()
 
@@ -386,7 +389,7 @@ func TestSweeperFillsRestingLimit(t *testing.T) {
 func BenchmarkPlaceLimitBuy(b *testing.B) {
 	store := memory.New()
 	md := marketdata.New()
-	md.ApplyOrderbook("BTC-IRT", [][2]string{{"103300000000", "1000000"}}, [][2]string{{"103000000000", "1000000"}}, time.Now().UnixNano())
+	md.ApplyOrderbook("BTC-IRT", [][2]string{{"10330000000", "1000000"}}, [][2]string{{"10300000000", "1000000"}}, time.Now().UnixNano())
 	cfg := &config.Config{Fees: config.FeesConfig{Maker: "0.0025", Taker: "0.0025"}, Market: config.MarketConfig{}}
 	svc := New(store, md, cfg, zap.NewNop())
 	_, _ = store.Wallets().Apply(context.Background(), repos.WalletMutation{UserID: userID, Currency: "rls", BalanceDelta: decimal.RequireFromString("1000000000000000000"), Type: "seed"})

@@ -165,18 +165,36 @@ docker compose up -d tidb dragonfly nats     # bring up infra
 The schema is created and migrated automatically on first boot (embedded goose
 migrations). To run migrations manually: `make migrate-up`.
 
-### Via the bundled compose (NATS + Dragonfly, in-memory store)
+### Via the bundled compose (full stack: TiDB + NATS + Dragonfly + the mock)
 ```bash
-make compose-up   # deployments/docker/docker-compose.yml
+cp .env.template .env      # then fill in the credentials
+make compose-up            # deployments/docker/docker-compose.yml
 ```
-(TiDB is omitted there — a full PD+TiKV+TiDB cluster is heavy; use local-dev for it.)
+The compose file now brings up a real persistence stack: single-node **TiDB**
+(`unistore` — no separate PD+TiKV cluster needed), **NATS** (JetStream, with
+username/password auth), **Dragonfly**, and the mock, all on a private bridge
+network. Credentials are read from `.env` (the `Makefile` auto-loads it), so the
+file must exist before `make compose-up`:
+
+```
+NOBITEX_DATABASE_USERNAME=<string>
+NOBITEX_DATABASE_PASSWORD=<string>
+NOBITEX_NATS_USERNAME=<string>
+NOBITEX_NATS_PASSWORD=<string>
+```
+
+There is still no market-data-collector in this compose, so public market data
+is empty until you feed NATS (see the developer guide); trading works via the
+fallback path.
 
 ### Configuration
 `config/config.yaml`, overridable by env vars (`NOBITEX_` prefix, `_` separators):
 `NOBITEX_SERVER_PORT`, `NOBITEX_DATABASE_HOST`, `NOBITEX_DATABASE_ENABLED`,
-`NOBITEX_CACHE_ADDR`, `NOBITEX_NATS_URL`, `NOBITEX_FEES_TAKER`, … Each infra
-section has an `enabled` flag; a disabled or unreachable backend falls back to
-in-memory.
+`NOBITEX_CACHE_ADDR`, `NOBITEX_NATS_URL`, `NOBITEX_NATS_USERNAME`,
+`NOBITEX_NATS_PASSWORD`, `NOBITEX_FEES_TAKER`, … Each infra section has an
+`enabled` flag; a disabled or unreachable backend falls back to in-memory. NATS
+`username`/`password` are optional but must be set together (auth off if both
+empty).
 
 ---
 

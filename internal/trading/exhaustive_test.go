@@ -23,9 +23,11 @@ func setupFault(t *testing.T) (*Service, *faultStore, *memory.Store, *marketdata
 	mem := memory.New()
 	fs := newFaultStore(mem)
 	md := marketdata.New()
+	// Wire prices are Toman; the store converts to rials (x10): best ask
+	// 103300000000 rls, best bid 103000000000 rls.
 	md.ApplyOrderbook("BTC-IRT",
-		[][2]string{{"103300000000", "0.5"}, {"103400000000", "1.0"}},
-		[][2]string{{"103000000000", "0.4"}, {"102900000000", "0.6"}},
+		[][2]string{{"10330000000", "0.5"}, {"10340000000", "1.0"}},
+		[][2]string{{"10300000000", "0.4"}, {"10290000000", "0.6"}},
 		time.Now().UnixNano())
 	cfg := &config.Config{
 		Fees:   config.FeesConfig{Maker: "0.0025", Taker: "0.0025"},
@@ -276,7 +278,7 @@ func TestMarketMultiFillFeeSplitExact(t *testing.T) {
 func TestMarketPartialFillThinBook(t *testing.T) {
 	mem := memory.New()
 	md := marketdata.New()
-	md.ApplyOrderbook("BTC-IRT", [][2]string{{"100", "0.3"}}, nil, time.Now().UnixNano()) // only 0.3 available
+	md.ApplyOrderbook("BTC-IRT", [][2]string{{"10", "0.3"}}, nil, time.Now().UnixNano()) // only 0.3 available @100 rls (Toman wire x10)
 	cfg := &config.Config{Fees: config.FeesConfig{Maker: "0.0025", Taker: "0.0025"}, Market: config.MarketConfig{FallbackPrice: "0"}}
 	svc := New(mem, md, cfg, zap.NewNop())
 	seed(t, mem, "rls", "1000000")
@@ -293,7 +295,7 @@ func TestMarketPartialFillThinBook(t *testing.T) {
 func TestLimitPartialFillRestsActivePartial(t *testing.T) {
 	mem := memory.New()
 	md := marketdata.New()
-	md.ApplyOrderbook("BTC-IRT", [][2]string{{"100", "0.3"}}, nil, time.Now().UnixNano())
+	md.ApplyOrderbook("BTC-IRT", [][2]string{{"10", "0.3"}}, nil, time.Now().UnixNano()) // 0.3 @100 rls (Toman wire x10)
 	cfg := &config.Config{Fees: config.FeesConfig{Maker: "0.0025", Taker: "0.0025"}, Market: config.MarketConfig{}}
 	svc := New(mem, md, cfg, zap.NewNop())
 	seed(t, mem, "rls", "1000000")

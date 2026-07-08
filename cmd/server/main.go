@@ -25,6 +25,7 @@ import (
 	"nobitex-exchange/internal/transport/http/handler/internaladmin"
 	"nobitex-exchange/internal/transport/http/handler/market"
 	"nobitex-exchange/internal/transport/http/handler/orders"
+	"nobitex-exchange/internal/transport/http/handler/swagger"
 	"nobitex-exchange/internal/transport/http/handler/users"
 	"nobitex-exchange/internal/transport/http/middleware"
 	"nobitex-exchange/internal/transport/http/server"
@@ -96,6 +97,7 @@ func main() {
 	authMw := middleware.Auth(repoStore, cfg.Auth)
 
 	health.New().Register(srv.App)
+	swagger.New("api/openapi/swagger.yaml").Register(srv.App)
 	market.New(mdStore).Register(srv.App)
 	internaladmin.New(repoStore).Register(srv.App)
 	apikeys.New(repoStore).Register(srv.App, authMw)
