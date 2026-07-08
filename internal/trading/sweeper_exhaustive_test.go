@@ -128,7 +128,7 @@ func TestStopMarketTrigger_UpdateErrorCancels(t *testing.T) {
 	seed(t, mem, "rls", "1000000000000")
 	o, _ := svc.PlaceOrder(bg(), stopReq("buy", "stop_market", "100", ""))
 	md.ApplyTrade("BTC-IRT", "buy", "15", "1", time.Now().UnixNano()) // 150 rls stored (Toman wire x10)
-	fs.failNext("order.update", 1) // trigger-persist update fails -> cancel path
+	fs.failNext("order.update", 1)                                    // trigger-persist update fails -> cancel path
 	svc.sweep()
 	got, _ := mem.Orders().Get(bg(), o.ID)
 	if got.Status != entities.StatusCanceled {
