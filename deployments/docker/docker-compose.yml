@@ -55,6 +55,13 @@ services:
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile
+      args:
+        DOCKER_REGISTRY: "docker.io/"
+        APK_PROXY: "https://dl-cdn.alpinelinux.org/alpine"
+        GOPROXY: "https://proxy.golang.org,direct"
+        GONOSUMDB: "*"
+        GONOSUMCHECK: "*"
+        GOFLAGS: "-insecure"
     ports:
       - "9110:9110" # REST
       - "9111:9111" # WebSocket

@@ -1,0 +1,12 @@
+include:
+  - project: "bluinfra/admiral"
+    file: "k8s/ci-templates/.gitlab-ci-app.yml"
+    ref: "main"
+
+variables:
+  APP_NAME: "nobitex-mock-exchange"
+  HARBOR_PROJECT: "blu"
+  K8S_CLUSTER: "production"
+  K8S_NAMESPACE: "blu-apps"
+  DOCKERFILE_PATH: "deployments/docker/Dockerfile"
+  BUILD_CONTEXT: "."
