@@ -37,6 +37,7 @@ import (
 	"nobitex-exchange/internal/marketdata"
 	"nobitex-exchange/internal/matching"
 	"nobitex-exchange/internal/repos"
+	"nobitex-exchange/internal/testctl"
 
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
@@ -57,11 +58,22 @@ type Service struct {
 	fallbackPrice decimal.Decimal
 	logger        *zap.Logger
 
+	// directives is nil unless ENABLE_TEST_CONTROL was set at boot. A nil
+	// registry's Take() always returns false, so every line below the check is
+	// unreachable in a normal process — that is what makes this safe to ship.
+	directives *testctl.Registry
+
 	mu sync.Mutex
 }
 
 // New builds the trading service.
 func New(store repos.Store, md *marketdata.Store, cfg *config.Config, logger *zap.Logger) *Service {
+	return NewWithDirectives(store, md, cfg, logger, nil)
+}
+
+// NewWithDirectives builds the trading service with an optional test-control
+// registry. Callers that are not the test-control wiring pass nil (or use New).
+func NewWithDirectives(store repos.Store, md *marketdata.Store, cfg *config.Config, logger *zap.Logger, directives *testctl.Registry) *Service {
 	return &Service{
 		store:         store,
 		md:            md,
@@ -70,6 +82,7 @@ func New(store repos.Store, md *marketdata.Store, cfg *config.Config, logger *za
 		fallbackDelay: cfg.Market.FallbackFillDelay,
 		matchInterval: cfg.Market.MatchInterval,
 		fallbackPrice: cfg.Market.FallbackPriceDecimal(),
+		directives:    directives,
 		logger:        logger.With(zap.String("component", "trading")),
 	}
 }
@@ -176,6 +189,20 @@ func (s *Service) PlaceOrder(ctx context.Context, req PlaceRequest) (*entities.O
 		order.TotalOrderPrice = stopPrice.Mul(amount)
 	}
 
+	// Test-control directive, if one is armed for this pair. `directives` is nil
+	// in every process not started with ENABLE_TEST_CONTROL, so Take() returns
+	// false and the order proceeds down the untouched path below.
+	if d, armed := s.directives.Take(market.Dash()); armed {
+		switch d.Behaviour {
+		case testctl.BehaviourReject:
+			// The venue's normal rejection shape — the same error the mock
+			// already returns when it refuses a placement.
+			return nil, badRequest("OverValueOrder", "insufficient balance")
+		case testctl.BehaviourPartial:
+			return s.placePartialThenCancel(ctx, order, market, d.Fraction)
+		}
+	}
+
 	if exec == entities.ExecutionMarket {
 		// Market orders never reserve: pre-check the balance against the book
 		// cost so insufficient funds surface as the real OverValueOrder.
@@ -212,6 +239,74 @@ func (s *Service) PlaceOrder(ctx context.Context, req PlaceRequest) (*entities.O
 	}
 	// Stop orders rest until the sweeper triggers them.
 	return order, nil
+}
+
+// placePartialThenCancel is the `partial` directive: fill `fraction` of the
+// requested amount at a real price, settle it with real balances/fees/trades,
+// and then leave the order terminal-CANCELLED still carrying that fill.
+//
+// That combination — a CANCELLED order with filled_amount > 0 — is the shape the
+// desk's three copies of the inventory aggregate disagreed about (D7-04/D10-03),
+// and it is otherwise unreachable on demand.
+//
+// It deliberately does NOT reserve. The order is terminal before this function
+// returns, so a reservation could only be taken and immediately released; the
+// settle path handles the un-reserved case (market orders take it every time).
+func (s *Service) placePartialThenCancel(ctx context.Context, o *entities.Order, m symbols.Market, fraction decimal.Decimal) (*entities.Order, *Error) {
+	// The reservation branches in settle/release key off the EXECUTION type, and
+	// this path never reserves. Anything that would reserve is refused rather
+	// than silently mis-accounted.
+	if o.HasReservation() {
+		return nil, badRequest("InvalidOrderType",
+			"the partial directive applies to market-executing orders only")
+	}
+
+	price := s.referencePrice(m)
+	if !price.IsPositive() {
+		return nil, badRequest("MarketClosed", "no reference price for a directed partial fill")
+	}
+	qty := o.Amount.Mul(fraction)
+	if !qty.IsPositive() {
+		return nil, badRequest("AmountTooLow", "directed partial fraction rounds to zero")
+	}
+
+	if err := s.store.Orders().Create(ctx, o); err != nil {
+		return nil, internalError(err.Error())
+	}
+	res := matching.Result{
+		Fills:      []matching.Fill{{Price: price, Amount: qty}},
+		Filled:     qty,
+		QuoteTotal: price.Mul(qty),
+	}
+	if err := s.settle(ctx, o, m, res, false); err != nil {
+		// Same treatment as any other uncoverable fill: cancel with nothing filled.
+		s.cancelAfterFailedFill(ctx, o, m, err)
+		return nil, badRequest("OverValueOrder", "insufficient balance")
+	}
+	o.Status = entities.StatusCanceled
+	o.Partial = o.MatchedAmount.IsPositive() && o.MatchedAmount.LessThan(o.Amount)
+	if err := s.store.Orders().Update(ctx, o); err != nil {
+		s.logger.Error("CRITICAL: persist directed partial failed",
+			zap.Int64("order", o.ID), zap.Error(err))
+		return nil, internalError(err.Error())
+	}
+	s.logger.Warn("test-control: directed partial-then-cancel",
+		zap.Int64("order", o.ID), zap.String("pair", m.Dash()),
+		zap.String("filled", money.String(o.MatchedAmount)),
+		zap.String("requested", money.String(o.Amount)))
+	return o, nil
+}
+
+// referencePrice is the book's last trade price, falling back to the configured
+// placeholder — the same discovery fallbackFill uses, so a directed partial
+// fills at the price an undirected one would have.
+func (s *Service) referencePrice(m symbols.Market) decimal.Decimal {
+	if b, ok := s.md.GetBook(m.Dash()); ok && b.LastTradePrice != "" {
+		if p := money.MustFromString(b.LastTradePrice); p.IsPositive() {
+			return p
+		}
+	}
+	return s.fallbackPrice
 }
 
 // precheckMarketBalance verifies the user can pay for a market order before it
