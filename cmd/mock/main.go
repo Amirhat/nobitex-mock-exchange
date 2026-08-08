@@ -27,6 +27,7 @@ import (
 	"nobitex-exchange/internal/monitoring"
 	"nobitex-exchange/internal/replay"
 	"nobitex-exchange/internal/repos/memory"
+	"nobitex-exchange/internal/testctl"
 	"nobitex-exchange/internal/trading"
 	"nobitex-exchange/internal/transport/http/handler/apikeys"
 	"nobitex-exchange/internal/transport/http/handler/health"
@@ -34,6 +35,7 @@ import (
 	"nobitex-exchange/internal/transport/http/handler/market"
 	"nobitex-exchange/internal/transport/http/handler/orders"
 	"nobitex-exchange/internal/transport/http/handler/swagger"
+	testctlhandler "nobitex-exchange/internal/transport/http/handler/testctl"
 	"nobitex-exchange/internal/transport/http/handler/users"
 	"nobitex-exchange/internal/transport/http/middleware"
 	"nobitex-exchange/internal/transport/http/server"
@@ -117,7 +119,10 @@ func main() {
 
 	// Trading engine + resting-order sweeper. The returned channel closes once
 	// the sweeper has fully stopped; main waits on it before the store closes.
-	tradingSvc := trading.New(repoStore, mdStore, cfg, logger)
+	// Test-control plane. `directives` is nil unless ENABLE_TEST_CONTROL is set,
+	// in which case nothing below can be armed and no /_test route is mounted.
+	directives := testctl.New()
+	tradingSvc := trading.NewWithDirectives(repoStore, mdStore, cfg, logger, directives)
 	sweeperDone := tradingSvc.StartSweeper(ctx)
 
 	// Best-effort Centrifugo-style WebSocket (separate port, same bind host).
@@ -136,6 +141,7 @@ func main() {
 	apikeys.New(repoStore).Register(srv.App, authMw)
 	users.New(repoStore).Register(srv.App, authMw)
 	orders.New(tradingSvc).Register(srv.App, authMw)
+	testctlhandler.New(directives).Register(srv.App)
 
 	// WebSocket auth token (authenticated), consumed before opening a WS
 	// channel. Envelope includes status:"ok" — routexec's (currently disabled)
